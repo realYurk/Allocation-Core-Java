@@ -248,3 +248,40 @@ java -Xmx1536m -XX:+UseSerialGC -cp allocation-kernel/target/classes \
   用一类新的有状态失败模式去换几十秒不划算。
 - **翻页延迟没有测**。上界是解析出来的而不是量出来的：一页只读"页大小 × 池宽度"行账本（D-026），
   与 run 总行数无关。千万行 run 上翻一页的真实耗时应包含 1 + P 次索引点查的网络往返，未测。
+
+## 10. 尾差排序与证据写出（2026-11-28）
+
+基线为 `23d61e9`。同一台 i5-12490F Windows 开发机，HotSpot 21.0.9，SerialGC。
+同组使用同一份输入文件和 4 个 worker，交替运行旧版和新版各三次。耗时是包含 JVM 启动和完整 CSV 证据写出的中位数。
+
+| CLI 负载 | 最大堆 | 基线 | 本次 | 耗时变化 |
+|---|---:|---:|---:|---:|
+| 1,000 个池 × 1,000 个目标，100 万行结果 | 256 MB | 2.114 s | 1.825 s | −13.7% |
+| 200 万行输入，100 个池 × 100 个目标 | 64 MB | 3.391 s | 3.342 s | −1.4% |
+
+百万结果场景约为 **54.8 万行结果/秒**，包含五张证据表的写出。200 万行输入场景的差异在本次重复测量的波动范围内。
+
+复用工作区的 JMH 单池计算结果如下。每组 2 个 fork，3 次预热和 5 次采样，每次 300 ms。
+该基准只测分摊计算。
+
+| 目标数 | 基线（ops/ms） | 本次（ops/ms） | 吞吐倍数 |
+|---|---:|---:|---:|
+| 64 | 567.9 ± 38.5 | 1539.4 ± 126.6 | 2.71× |
+| 512 | 40.4 ± 3.0 | 181.0 ± 11.9 | 4.48× |
+
+宽池先按原始余数值找尾差边界，只有最后一份尾差遇到同值时才比较业务坐标。
+CSV 证据直接将定点金额追加到行缓冲区，并复用 UTF-8 编码缓冲区。工作区只复用临时数组，不保存计算结果。
+
+两组新旧运行的 `results.csv`、`ledger.csv`、`source_to_pool.csv`、`reconciliation.csv` 与
+`lineage_links.csv` 的 SHA-256 一致。百万结果场景切换到单 worker 并将 `--max-rows` 设为 1 后，五个摘要也相同。
+
+```bash
+mvn -pl allocation-bench -am package -DskipTests
+python tools/gen_bench.py .bench/wide 1000 1000
+python tools/gen_bench.py .bench/deep 100 100 2000000
+java -Xmx256m -XX:+UseSerialGC -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run .bench/wide/rule.json .bench/wide-result --workers 4
+java -Xmx64m -XX:+UseSerialGC -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run .bench/deep/rule.json .bench/deep-result --workers 4
+java -jar allocation-bench/target/allocation-bench-1.0.0-SNAPSHOT.jar '.*splitReusingBuffer' -p targets=64,512 -f 2 -wi 3 -i 5 -w 300ms -r 300ms
+```
+
+基线用相同命令构建和测量。每次 CLI 运行使用新的输出目录。

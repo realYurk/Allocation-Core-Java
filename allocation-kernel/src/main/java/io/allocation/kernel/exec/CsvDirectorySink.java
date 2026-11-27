@@ -2,7 +2,6 @@ package io.allocation.kernel.exec;
 
 import io.allocation.kernel.io.CsvWriteException;
 import io.allocation.kernel.io.CsvWriter;
-import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
 
 import java.io.IOException;
@@ -73,45 +72,38 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
 
     @Override
     public void result(ResultLine line) {
-        List<String> fields = new ArrayList<>(line.coord().size() + 3);
-        fields.add(line.stage());
-        fields.add(line.rowId());
+        results.field(line.stage()).field(line.rowId());
         for (int i = 0; i < line.coord().size(); i++) {
-            fields.add(line.coord().memberOrEmpty(i));
+            results.field(line.coord().memberOrEmpty(i));
         }
-        fields.add(Decimal.format(line.amount(), precision));
-        results.write(fields);
+        results.decimal(line.amount(), precision).endRecord();
     }
 
     @Override
     public void ledger(LedgerLine line) {
-        ledger.write(List.of(line.stage(), line.rule(), line.pool(), line.target(), line.targetRowId(),
-                Decimal.format(line.poolAmount(), precision),
-                Decimal.format(line.shareAmount(), precision),
-                Decimal.format(line.driverWeight(), 6),
-                Decimal.format(line.driverDenominator(), 6),
-                Decimal.format(line.allocatedAmount(), precision)));
+        ledger.field(line.stage()).field(line.rule()).field(line.pool()).field(line.target()).field(line.targetRowId())
+                .decimal(line.poolAmount(), precision).decimal(line.shareAmount(), precision)
+                .decimal(line.driverWeight(), 6).decimal(line.driverDenominator(), 6)
+                .decimal(line.allocatedAmount(), precision).endRecord();
     }
 
     @Override
     public void membership(MembershipLine line) {
-        membership.write(List.of(line.stage(), line.pool(), line.upstreamRowId(),
-                Decimal.format(line.inputAmount(), precision)));
+        membership.field(line.stage()).field(line.pool()).field(line.upstreamRowId())
+                .decimal(line.inputAmount(), precision).endRecord();
     }
 
     @Override
     public void reconciliation(ReconciliationLine line) {
-        reconciliation.write(List.of(line.stage(), line.pool(),
-                Decimal.format(line.inputAmount(), precision),
-                Decimal.format(line.outputAmount(), precision),
-                Decimal.format(line.delta(), precision),
-                line.status()));
+        reconciliation.field(line.stage()).field(line.pool())
+                .decimal(line.inputAmount(), precision).decimal(line.outputAmount(), precision)
+                .decimal(line.delta(), precision).field(line.status()).endRecord();
     }
 
     @Override
     public void lineage(LineageLine line) {
-        lineage.write(List.of(line.stage(), line.event(), line.parentRowId(), line.childRowId(),
-                Decimal.format(line.parentAmount(), precision)));
+        lineage.field(line.stage()).field(line.event()).field(line.parentRowId()).field(line.childRowId())
+                .decimal(line.parentAmount(), precision).endRecord();
     }
 
     @Override

@@ -32,6 +32,7 @@ public final class Decimal {
     private static final long[] POW10 = {
             1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L
     };
+    private static final String[] ZERO_PREFIX = {"0.", "0.0", "0.00", "0.000", "0.0000", "0.00000"};
 
     private static final BigInteger BIG_TEN = BigInteger.TEN;
     private static final BigInteger BIG_MAX_LONG = BigInteger.valueOf(Long.MAX_VALUE);
@@ -159,23 +160,29 @@ public final class Decimal {
      * after the point, {@code -0.01} rather than {@code 0.-1}.
      */
     public static String format(long units, int scale) {
-        requireScale(scale);
-        // Unsigned magnitude: -Long.MIN_VALUE wraps to Long.MIN_VALUE, whose unsigned value is 2^63.
-        long magnitude = units < 0 ? -units : units;
-        String sign = units < 0 ? "-" : "";
         if (scale == 0) {
-            return sign + Long.toUnsignedString(magnitude);
+            return Long.toString(units);
         }
-        long divisor = POW10[scale];
-        long whole = Long.divideUnsigned(magnitude, divisor);
-        long frac = Long.remainderUnsigned(magnitude, divisor);
-        String fracText = Long.toUnsignedString(frac);
-        StringBuilder sb = new StringBuilder(32);
-        sb.append(sign).append(Long.toUnsignedString(whole)).append('.');
-        for (int i = fracText.length(); i < scale; i++) {
-            sb.append('0');
+        var text = new StringBuilder(21);
+        appendTo(text, units, scale);
+        return text.toString();
+    }
+
+    /** Appends fixed-point text to an existing record buffer. */
+    public static void appendTo(StringBuilder text, long units, int scale) {
+        requireScale(scale);
+        int firstDigit = text.length() + (units < 0 ? 1 : 0);
+        text.append(units);
+        if (scale == 0) {
+            return;
         }
-        return sb.append(fracText).toString();
+        // Inserting the decimal point into the signed digits also works for Long.MIN_VALUE.
+        int point = text.length() - scale;
+        if (point > firstDigit) {
+            text.insert(point, '.');
+        } else {
+            text.insert(firstDigit, ZERO_PREFIX[firstDigit - point]);
+        }
     }
 
     /** Units per whole for a scale, e.g. scale 2 yields 100. */

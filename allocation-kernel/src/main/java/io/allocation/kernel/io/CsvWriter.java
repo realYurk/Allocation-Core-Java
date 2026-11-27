@@ -1,11 +1,13 @@
 package io.allocation.kernel.io;
 
+import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.text.Text;
 
 import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -21,20 +23,21 @@ import java.nio.charset.StandardCharsets;
  */
 public final class CsvWriter implements Closeable {
 
-    private static final byte[] BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
     private static final byte COMMA = ',';
     private static final byte QUOTE = '"';
     private static final byte LF = '\n';
 
-    private final OutputStream out;
+    private final OutputStreamWriter out;
     private final StringBuilder line = new StringBuilder(256);
+    private final char[] characters = new char[4096];
+    private boolean hasFields;
 
     /** Creates a writer, optionally emitting a UTF-8 byte-order mark first. */
     public CsvWriter(OutputStream out, boolean withBom) {
-        this.out = new BufferedOutputStream(out, 1 << 16);
+        this.out = new OutputStreamWriter(new BufferedOutputStream(out, 1 << 16), StandardCharsets.UTF_8);
         if (withBom) {
             try {
-                this.out.write(BOM);
+                this.out.write('\uFEFF');
             } catch (IOException e) {
                 throw new CsvWriteException("cannot write BOM", e);
             }
@@ -55,36 +58,63 @@ public final class CsvWriter implements Closeable {
 
     /** Writes one record. */
     public void write(String... fields) {
-        line.setLength(0);
-        for (int i = 0; i < fields.length; i++) {
-            if (i > 0) {
-                line.append(',');
-            }
-            appendField(line, fields[i]);
+        resetRecord();
+        for (String value : fields) {
+            field(value);
         }
-        line.append('\n');
-        try {
-            out.write(line.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            throw new CsvWriteException("cannot write CSV record", e);
-        }
+        endRecord();
     }
 
     /** Writes one record. */
     public void write(java.util.List<String> fields) {
-        line.setLength(0);
+        resetRecord();
         for (int i = 0; i < fields.size(); i++) {
-            if (i > 0) {
-                line.append(',');
-            }
-            appendField(line, fields.get(i));
+            field(fields.get(i));
         }
+        endRecord();
+    }
+
+    /** Appends a text field to the current record. */
+    public CsvWriter field(String value) {
+        separateField();
+        appendField(line, value);
+        return this;
+    }
+
+    /** Appends a fixed-point decimal field to the current record. */
+    public CsvWriter decimal(long units, int scale) {
+        separateField();
+        Decimal.appendTo(line, units, scale);
+        return this;
+    }
+
+    /** Emits the current record and clears its fields. */
+    public void endRecord() {
         line.append('\n');
         try {
-            out.write(line.toString().getBytes(StandardCharsets.UTF_8));
+            for (int offset = 0; offset < line.length();) {
+                int count = Math.min(characters.length, line.length() - offset);
+                line.getChars(offset, offset + count, characters, 0);
+                out.write(characters, 0, count);
+                offset += count;
+            }
         } catch (IOException e) {
             throw new CsvWriteException("cannot write CSV record", e);
+        } finally {
+            resetRecord();
         }
+    }
+
+    private void separateField() {
+        if (hasFields) {
+            line.append(',');
+        }
+        hasFields = true;
+    }
+
+    private void resetRecord() {
+        line.setLength(0);
+        hasFields = false;
     }
 
     /** True when the field must be quoted under the reference dialect. */

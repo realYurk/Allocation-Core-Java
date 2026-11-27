@@ -224,6 +224,38 @@ class ApportionPropertiesTest {
 
     // ---------------------------------------------------------------- oracle (independent transcription)
 
+    @Test
+    void widePoolsAgreeWithTheRationalOracleWhenReusingScratchSpace() {
+        var random = new java.util.Random(20261128L);
+        var workspace = new Apportion.Workspace();
+        long[] output = new long[513];
+        for (int trial = 0; trial < 250; trial++) {
+            int n = switch (trial % 5) {
+                case 0 -> 513;
+                case 1 -> 17;
+                case 2 -> 64;
+                case 3 -> 257;
+                default -> 63;
+            };
+            long[] weights = new long[n];
+            String[] identities = new String[n];
+            for (int i = 0; i < n; i++) {
+                weights[i] = trial % 3 == 0 ? 1 : random.nextInt(41) - 7;
+                identities[i] = (i % 2 == 0 ? "\uE000" : "😀") + random.nextInt(n / 2);
+            }
+            long total = (trial % 2 == 0 ? 1L : -1L) * (n * 11L + 7L);
+            if (trial == 7) {
+                total = Long.MIN_VALUE;
+                Arrays.fill(weights, 2L);
+            }
+            Apportion.splitInto(total, weights, identities, true, output, workspace);
+            BigInteger[] expected = referenceSplit(total, weights, identities);
+            for (int i = 0; i < n; i++) {
+                assertEquals(expected[i].longValueExact(), output[i], "trial " + trial + ", candidate " + i);
+            }
+        }
+    }
+
     /**
      * The specification, transcribed independently with {@link BigInteger}. This is W2: it shares no
      * code with {@link Apportion}, computes exact rationals, and breaks ties by UTF-8 code point —

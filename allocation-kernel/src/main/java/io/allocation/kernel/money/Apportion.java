@@ -39,6 +39,8 @@ import java.util.Arrays;
  */
 public final class Apportion {
 
+    private static final int WIDE_POOL_MINIMUM = 64;
+
     private Apportion() {
     }
 
@@ -46,14 +48,13 @@ public final class Apportion {
     public static final class Workspace {
         private long[] rems = new long[0];
         private int[] order = new int[0];
-        private int[] buffer = new int[0];
+        private long[] sortedRems = new long[0];
         private BigInteger[] bigRems = new BigInteger[0];
 
         private void ensure(int n) {
             if (rems.length < n) {
                 rems = new long[n];
                 order = new int[n];
-                buffer = new int[n];
             }
         }
 
@@ -135,7 +136,7 @@ public final class Apportion {
             allocated = addChecked(allocated, q);
         }
         long residual = Overflow.subExact(total, allocated);
-        settle(total, residual, n, rems, identities, out, workspace);
+        settle(residual, n, rems, identities, out, workspace);
     }
 
     /** Arbitrary-precision path. Obviously correct by construction; used when 64 bits are not enough. */
@@ -192,7 +193,7 @@ public final class Apportion {
     }
 
     /** Validates the residual bound, orders by remainder, and applies the ±1 settlement. */
-    private static void settle(long total, long residual, int n, long[] rems, String[] identities,
+    private static void settle(long residual, int n, long[] rems, String[] identities,
                                long[] out, Workspace workspace) {
         if (residual > n || residual < -((long) n)) {
             throw new AllocationException(ErrorCode.INTERNAL,
@@ -201,11 +202,17 @@ public final class Apportion {
         if (residual == 0L) {
             return;
         }
+        boolean positive = residual > 0;
+        int magnitude = (int) (positive ? residual : -residual);
+        if (n >= WIDE_POOL_MINIMUM) {
+            settleWide(magnitude, positive, n, rems, identities, out, workspace);
+            return;
+        }
+
         int[] order = workspace.order;
         for (int i = 0; i < n; i++) {
             order[i] = i;
         }
-        boolean positive = residual > 0;
         IndexSort.sort(order, n, (a, b) -> {
             int cmp = Long.compare(rems[a], rems[b]);
             if (cmp != 0) {
@@ -213,10 +220,41 @@ public final class Apportion {
             }
             return Utf8Order.compare(identities[a], identities[b]);
         });
-        long magnitude = residual < 0 ? -residual : residual;
-        for (long i = 0; i < magnitude; i++) {
-            int ix = order[(int) (i % n)];
+        for (int i = 0; i < magnitude; i++) {
+            int ix = order[i];
             out[ix] = addChecked(out[ix], positive ? 1L : -1L);
+        }
+    }
+
+    /** Finds the last winning remainder by value, then orders identities only where that value ties. */
+    private static void settleWide(int magnitude, boolean positive, int n, long[] rems, String[] identities,
+                                   long[] out, Workspace workspace) {
+        if (workspace.sortedRems.length < n) {
+            workspace.sortedRems = new long[n];
+        }
+        long[] sorted = workspace.sortedRems;
+        System.arraycopy(rems, 0, sorted, 0, n);
+        Arrays.sort(sorted, 0, n);
+        long cutoff = sorted[positive ? n - magnitude : magnitude - 1];
+        long adjustment = positive ? 1L : -1L;
+        int[] ties = workspace.order;
+        int tieCount = 0;
+        int remaining = magnitude;
+        for (int i = 0; i < n; i++) {
+            long remainder = rems[i];
+            if (remainder == cutoff) {
+                ties[tieCount++] = i;
+            } else if (positive ? remainder > cutoff : remainder < cutoff) {
+                out[i] = addChecked(out[i], adjustment);
+                remaining--;
+            }
+        }
+        if (remaining < tieCount) {
+            IndexSort.sort(ties, tieCount, (a, b) -> Utf8Order.compare(identities[a], identities[b]));
+        }
+        for (int i = 0; i < remaining; i++) {
+            int index = ties[i];
+            out[index] = addChecked(out[index], adjustment);
         }
     }
 
