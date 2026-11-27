@@ -42,9 +42,8 @@
       <scope>test</scope>
     </dependency>
     <!--
-      Test-scoped only, and used only by the opt-in MySQL test (JdbcMySqlTest, gated behind
-      -Dmysql.url). The shipped MySQL DDL has never been executed on a real server, so CI cannot prove
-      it; a developer with a MySQL at hand can. Never promoted to runtime: Art.1 forbids it.
+      Used by JdbcMySqlTest when -Dmysql.url points at a MySQL server. GitHub Actions runs it as a
+      separate job. Never promoted to runtime: Art.1 forbids it.
     -->
     <dependency>
       <groupId>com.mysql</groupId>

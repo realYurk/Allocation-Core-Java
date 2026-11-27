@@ -90,8 +90,8 @@ mvn verify
 ```
 
 The verification gate runs the kernel, golden corpus, starter and example suites, including REST calls to a real
-application on a random port. The MySQL suite is opt-in and exercises the shipped schema against a real server
-(`mvn -pl allocation-kernel test -Dtest=JdbcMySqlTest -Dmysql.url=...`).
+application on a random port. GitHub Actions also runs the JDBC suite on MySQL 8.4. To run that suite locally,
+point `mvn -pl allocation-kernel test -Dtest=JdbcMySqlTest -Dmysql.url=...` at a test server.
 
 Want to see it work before reading anything?
 

@@ -16,12 +16,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Applies the shipped MySQL schema to a real MySQL server, for the opt-in test only.
- *
- * <p>The whole point of {@code JdbcMySqlTest} is that {@code ddl/allocation-mysql8.sql} has never been
- * executed by a server — CI has only SQLite — and a syntax error there is a deploy-time surprise. This
- * fixture is the one place that runs the real file against the real engine, so it reads the file rather
- * than paraphrasing it, exactly like {@link SchemaFixture} does for SQLite.
+ * Applies the shipped MySQL schema to a temporary database for {@code JdbcMySqlTest}.
  */
 final class MySqlFixture {
 
@@ -33,7 +28,7 @@ final class MySqlFixture {
     /**
      * A data source over a freshly created schema on the target server.
      *
-     * <p>Connection properties come from system properties, because CI has no MySQL and must not fail:
+     * <p>Connection properties come from system properties:
      * <ul>
      *   <li>{@code mysql.url} — e.g. {@code jdbc:mysql://localhost:3306}</li>
      *   <li>{@code mysql.user} — default {@code root}</li>

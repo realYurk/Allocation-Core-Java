@@ -30,10 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The shipped MySQL schema, executed by a real MySQL server.
  *
- * <p>This test is <em>opt-in</em>: it runs only when {@code -Dmysql.url} is present, because CI has no
- * MySQL and must not fail because of one. It is the first and only place {@code ddl/allocation-mysql8.sql}
- * has been exercised by the engine it targets — every previous check compared column names against the
- * other two dialects, which cannot catch a reserved word or an over-long key.
+ * <p>This test runs when {@code -Dmysql.url} is present. CI supplies a MySQL service in a separate job.
+ * The suite runs {@code ddl/allocation-mysql8.sql} against MySQL to check dialect rules that comparing
+ * column names across the supported schemas cannot cover.
  *
  * <p>Run it against a local server with:
  * <pre>
