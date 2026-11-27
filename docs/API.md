@@ -296,15 +296,16 @@ class AllocationIntegration {
 
 ### 2.7 `POST /allocation/runs/{runId}/cancel`
 
-协作式取消：设置取消令牌，池边界检查，已完成的池保留但不发布。
+取消在池批次边界及发布前生效，已暂存的证据不会作为账本发布。
 
 ```json
 { "runId":"01J9...", "accepted": true, "status": "RUNNING" }
 ```
 
-`accepted=false` 表示没有可取消的东西，只有三种情形：run 已到终态、run 不存在、run 不属于当前进程（上一个进程留下的
-`RUNNING` 记录无法被协作停止——这种情况需要 P9 的中断恢复，而不是一个会撒谎的成功响应）。`accepted=true`
-表示停止指令已受理，run 最终会落到 `CANCELLED`；`status` 回显受理时刻的观察值。
+`accepted=false` 表示 run 已接受过取消、已经开始处理终态，或由其他进程执行。
+`accepted=true` 表示本次取消已受理，仓储可写时 run 最终进入 `CANCELLED`。
+`status` 是请求取消前读到的状态。不存在或无权查看的 run 在 REST 入口统一返回 `ALLOC_014`（404）。
+Java 的 `cancel(runId)` 对这两种情况均返回 `false`。
 
 ---
 
@@ -328,7 +329,7 @@ class AllocationIntegration {
 | `ALLOC_014` | 404 | 没有这个 run | id 不存在，**或者它属于另一个租户**（§5.2）。两者同一个码：告诉调用方"不是你的"就等于确认这个 id 是真的，而 run id 是陌生人与一家公司成本明细之间唯一的东西。在本次之前的版本里这种情况返回 `400` + `ALLOC_001`，那是把"找不到"说成了"你的规则有问题" |
 | `ALLOC_015` | 500 | 规则摘要不匹配 | run 存的规则字节与它记录的 digest 对不上——有人用 SQL 客户端改了行、同名规则被重新发布、或磁盘文件变了。此时这些整数该用什么 precision、什么维度顺序来打印已经说不清，回答它们是"看起来权威的错误数字"。`500` 不是 `400`：请求没问题，是服务端的控制文档坏了 |
 | `ALLOC_016` | 409 | CSV 输入无法核验 | 已记录指纹的 CSV 与实际解析的字节不同，或待执行的数据集从未成功取得指纹。异步运行记为 `FAILED`，禁止发布结果 |
-| `ALLOC_017` | 503 | 分摊服务已关闭 | 新的运行无法接收。若关闭与派发重叠且已有 runId，提交回执返回该 runId，状态为 `FAILED`，查询时可见此失败码 |
+| `ALLOC_017` | 503 | 分摊服务已关闭 | 新运行无法接收。关闭与派发重叠时，已登记且尚未受理取消的运行记为 `FAILED`，并返回已有 runId |
 
 **规则**：错误响应必须含 `stageId` / `allocationId` / `poolKey`（若适用），否则视为实现不完整。
 
@@ -419,7 +420,7 @@ CSV 输入会同时解析和校验实际读取的字节，避免提交与执行�
 默认方法先完成并关闭 `EvidenceWriter`，再更新运行状态，兼容已有仓储实现。
 
 **关闭**调用 `DefaultAllocationTemplate.close()` 后停止接收新运行，已派发的任务继续运行。拥有数据源的宿主
-应保持数据源可用，直到已派发任务结束。已登记但因关闭未能派发的运行保留失败终态供查询。
+应保持数据源可用，直到已派发任务结束。已登记但因关闭未能派发的运行保留终态供查询。
 
 ## 5. 配置项
 
@@ -479,8 +480,8 @@ TenantProvider allocationTenantProvider() {
 ```
 
 声明之后：提交时把调用方的租户写进 `allocation_run.tenant_id`；所有"把 run id 变成 run"的路径
-（`status` / `await` / `result` / `explain` / `reconcile` / `cancel`）都带 `tenant_id = ?`；别人的 run 返回
-`ALLOC_014`（404），与不存在的 run 逐字相同。**不声明就什么都不变**：`tenant_id` 落 `''`，查询不过滤。
+（`status` / `await` / `result` / `explain` / `reconcile` / `cancel`）都按租户查询。对不可见运行，
+REST 统一返回 `ALLOC_014`（404），Java 的 `cancel(runId)` 返回 `false`。未声明租户提供器时查询不过滤。
 
 三条必须知道的事：
 

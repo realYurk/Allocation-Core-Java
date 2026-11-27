@@ -3,12 +3,17 @@ package io.allocation.kernel.service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -87,6 +92,91 @@ class CancellationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void cancellationInTheLastPoolPreventsPublication(int workers) {
+        var repository = BlockingRepository.blockOnPool(2);
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"))) {
+            String runId = submit(template, workers);
+            try {
+                assertTrue(repository.awaitReached(), "the last pool did not reach the writer");
+                assertTrue(template.cancel(runId));
+                assertFalse(template.cancel(runId), "the same cancellation is accepted only once");
+            } finally {
+                repository.release();
+            }
+            assertEquals(RunRepository.Status.CANCELLED, waitForTerminal(repository, runId).status());
+            assertTrue(repository.pools(runId).isEmpty());
+            assertTrue(repository.lines(runId).isEmpty());
+            assertEquals(0, repository.resultCount(runId));
+        }
+    }
+
+    @Test
+    void cancellationIsRefusedOnceEvidenceCommitBegins() {
+        var repository = BlockingRepository.blockOnCommit();
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"))) {
+            String runId = submit(template, 1);
+            try {
+                assertTrue(repository.awaitReached(), "the evidence commit did not begin");
+                assertEquals(RunRepository.Status.RUNNING, template.status(runId).status());
+                assertFalse(template.cancel(runId));
+            } finally {
+                repository.release();
+            }
+            assertEquals(RunRepository.Status.PUBLISHED, template.await(runId, Duration.ofSeconds(10)).status());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anotherTenantCannotCancelAnActiveRun(boolean jdbc) throws IOException, SQLException {
+        var tenant = new AtomicReference<>("owner");
+        RunRepository storage = jdbc
+                ? new JdbcRunRepository(SchemaFixture.freshDatabase(directory), tenant::get)
+                : new InMemoryRunRepository(tenant::get);
+        var repository = BlockingRepository.blockOnPool(1, storage);
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"))) {
+            String runId = submit(template, 1);
+            try {
+                assertTrue(repository.awaitReached(), "the worker did not reach the first pool");
+                tenant.set("other-tenant");
+                assertFalse(template.cancel(runId));
+                tenant.set("owner");
+                assertTrue(template.cancel(runId));
+            } finally {
+                repository.release();
+            }
+            assertEquals(RunRepository.Status.CANCELLED, waitForTerminal(repository, runId).status());
+        }
+    }
+
+    @Test
+    void cancellationAcceptedBeforeShutdownSurvivesDispatchRejection() {
+        var repository = new InMemoryRunRepository();
+        var engine = new AtomicReference<DefaultAllocationTemplate>();
+        var accepted = new AtomicBoolean();
+        AllocationListener listener = event -> {
+            if (event instanceof AllocationListener.Submitted submitted) {
+                accepted.set(engine.get().cancel(submitted.runId()));
+                engine.get().close();
+            }
+        };
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"), 1, listener)) {
+            engine.set(template);
+            var receipt = template.submit(new RunCommand("rule", new AmountSource.Csv(directory), null,
+                    RunCommand.Options.defaults()));
+            assertTrue(accepted.get());
+            assertEquals(RunRepository.Status.CANCELLED, receipt.status());
+            assertEquals(RunRepository.Status.CANCELLED, template.status(receipt.runId()).status());
+            assertEquals(0, repository.resultCount(receipt.runId()));
+        }
+    }
+
     @Test
     void cancellingAnUnknownRunIsRefused() {
         DefaultAllocationTemplate template = new DefaultAllocationTemplate(new InMemoryRunRepository(),
@@ -96,6 +186,11 @@ class CancellationTest {
         } finally {
             template.close();
         }
+    }
+
+    private String submit(DefaultAllocationTemplate template, int workers) {
+        return template.submit(new RunCommand("rule", new AmountSource.Csv(directory), null,
+                new RunCommand.Options(workers, true, false))).runId();
     }
 
     private static RunRepository.RunRecord waitForTerminal(RunRepository repository, String runId) {

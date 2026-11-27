@@ -45,7 +45,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -78,23 +77,22 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     private final ExecutorService workers;
     private final AllocationListener listener;
 
-    /**
-     * Runs this process owns, and the flag that asks each one to stop.
-     *
-     * <p>The map is the definition of "owned": a run present here is executing in this process and can be
-     * stopped, a run absent from it cannot. Entries are removed when the run reaches a terminal state, so
-     * the map is bounded by the queue capacity rather than by history.
-     */
-    private final Map<String, AtomicBoolean> cancellations = new ConcurrentHashMap<>();
+    /** Local cancellation and progress exist only for runs holding an admission permit. */
+    private final Map<String, LocalRun> localRuns = new ConcurrentHashMap<>();
 
-    /**
-     * Live progress of the runs this process is executing.
-     *
-     * <p>Separate from the repository because it is not evidence: it is a number that is true now and
-     * meaningless later. Persisting it would add a write per pool batch to the hot path in exchange for a
-     * figure that a crashed process would leave permanently wrong.
-     */
-    private final Map<String, AtomicReference<RunView.Progress>> liveProgress = new ConcurrentHashMap<>();
+    private enum RunPhase {
+        CANCELLABLE, CANCEL_REQUESTED, FINALIZING
+    }
+
+    private static final class LocalRun {
+        private final AtomicReference<RunPhase> phase = new AtomicReference<>(RunPhase.CANCELLABLE);
+        private final AtomicReference<RunView.Progress> progress =
+                new AtomicReference<>(new RunView.Progress(null, 0, 0, 0L));
+
+        private boolean cancellationRequested() {
+            return phase.get() == RunPhase.CANCEL_REQUESTED;
+        }
+    }
 
     public DefaultAllocationTemplate(RunRepository repository, RuleResolver rules, Path workingDirectory) {
         this(repository, rules, workingDirectory, 16);
@@ -201,26 +199,27 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         }
         // Registered before dispatch, so a cancel that arrives while the run is still queued is not lost,
         // and so the first poll of a queued run already has something to report.
-        cancellations.put(pending.runId(), new AtomicBoolean());
-        AtomicReference<RunView.Progress> progress = new AtomicReference<>(new RunView.Progress(null, 0, 0, 0L));
-        liveProgress.put(pending.runId(), progress);
+        LocalRun local = new LocalRun();
+        localRuns.put(pending.runId(), local);
         notify(new AllocationListener.Submitted(pending.runId(), rule.code(), false,
                 System.currentTimeMillis()));
         try {
             workers.execute(() -> {
                 try {
-                    executeRun(pending, rule, plan, command, input, progress);
+                    executeRun(pending, rule, plan, command, input, local);
                 } finally {
                     releaseLocalRun(pending.runId());
                 }
             });
         } catch (RejectedExecutionException e) {
             String message = "allocation service closed before dispatching run " + pending.runId();
+            AllocationException closed = new AllocationException(ErrorCode.SERVICE_CLOSED, message, e);
             try {
-                if (recordFailure(pending, ErrorCode.SERVICE_CLOSED, message, e)) {
-                    return new SubmitResult(pending.runId(), RunRepository.Status.FAILED, false);
+                RunRepository.Status terminal = finishWithoutPublishing(pending, local, closed);
+                if (terminal != null) {
+                    return new SubmitResult(pending.runId(), terminal, false);
                 }
-                throw new AllocationException(ErrorCode.SERVICE_CLOSED, message, e);
+                throw closed;
             } finally {
                 releaseLocalRun(pending.runId());
             }
@@ -229,18 +228,18 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     }
 
     private void releaseLocalRun(String runId) {
-        cancellations.remove(runId);
-        liveProgress.remove(runId);
+        localRuns.remove(runId);
         admission.release();
     }
 
     @Override
     public boolean cancel(String runId) {
-        AtomicBoolean flag = cancellations.get(runId);
-        if (flag == null) {
+        LocalRun local = localRuns.get(runId);
+        if (local == null || local.phase.get() != RunPhase.CANCELLABLE) {
             return false;
         }
-        return !flag.getAndSet(true);
+        return repository.find(runId).filter(record -> !record.status().terminal()).isPresent()
+                && local.phase.compareAndSet(RunPhase.CANCELLABLE, RunPhase.CANCEL_REQUESTED);
     }
 
     @Override
@@ -275,9 +274,9 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
             // more completed pools than it has.
             return new RunView.Progress(null, record.poolCount(), record.poolCount(), record.rowCount());
         }
-        AtomicReference<RunView.Progress> live = liveProgress.get(record.runId());
-        if (live != null) {
-            return live.get();
+        LocalRun local = localRuns.get(record.runId());
+        if (local != null) {
+            return local.progress.get();
         }
         // Executing in another process (or queued and never picked up): the only evidence available is
         // what that process has already committed.
@@ -399,42 +398,56 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     // ---------------------------------------------------------------- execution
 
     private void executeRun(RunRepository.RunRecord pending, RuleResolver.RuleDocument rule,
-                            Plan plan, RunCommand command, AllocationInput data,
-                            AtomicReference<RunView.Progress> progress) {
+                            Plan plan, RunCommand command, AllocationInput data, LocalRun local) {
         try {
+            if (local.cancellationRequested()) {
+                throw new AllocationException(ErrorCode.CANCELLED, "run cancelled before execution");
+            }
             repository.update(pending.withStatus(RunRepository.Status.RUNNING));
             notify(new AllocationListener.Started(pending.runId(), System.currentTimeMillis()));
-            AtomicBoolean cancelled = cancellations.get(pending.runId());
             RunRepository.RunRecord published = repository.writeAndPublish(pending.runId(), writer -> {
                 RepositorySink sink = new RepositorySink(writer, command.options().retainResultLines());
                 RunSummary summary = Executor.execute(plan, rule.sha256(), data, sink,
                         new Executor.Options(command.options().workers(),
                                 command.options().failOnMissingTarget(), command.options().maxRowsInMemory()),
-                        cancelled == null ? Executor.Cancellation.none() : cancelled::get,
-                        (stageId, totalPools, completedPools, rows) -> progress.set(
+                        local::cancellationRequested,
+                        (stageId, totalPools, completedPools, rows) -> local.progress.set(
                                 new RunView.Progress(stageId, completedPools, totalPools, rows)));
 
+                // This is inside the writer callback, before the repository can commit any publication.
+                if (!local.phase.compareAndSet(RunPhase.CANCELLABLE, RunPhase.FINALIZING)) {
+                    throw new AllocationException(ErrorCode.CANCELLED, "run cancelled before publication");
+                }
                 // The executor counts amounts once across the DAG, including multi-stage rules.
                 return pending.published(summary.inputAmount(), summary.outputAmount(),
                         (int) sink.poolRows(), sink.resultRows(), System.currentTimeMillis());
             });
             notify(new AllocationListener.Published(published.runId(), published.inputAmount(), published.outputAmount(),
                     published.poolCount(), published.rowCount(), published.finishedAtEpochMs()));
-        } catch (AllocationException e) {
-            if (e.code() == ErrorCode.CANCELLED) {
-                try {
-                    repository.update(pending.cancelled(System.currentTimeMillis()));
-                    notify(new AllocationListener.Cancelled(pending.runId(), System.currentTimeMillis()));
-                } catch (RuntimeException persistenceFailure) {
-                    recordFailure(pending, ErrorCode.INTERNAL, truncate(String.valueOf(persistenceFailure)),
-                            persistenceFailure);
-                }
-                return;
-            }
-            recordFailure(pending, e.code(), truncate(e.getMessage()), e);
-        } catch (RuntimeException e) {
-            recordFailure(pending, ErrorCode.INTERNAL, truncate(String.valueOf(e)), e);
+        } catch (RuntimeException failure) {
+            finishWithoutPublishing(pending, local, failure);
         }
+    }
+
+    /** Returns the persisted terminal state, or null if the repository could not record it. */
+    private RunRepository.Status finishWithoutPublishing(RunRepository.RunRecord pending, LocalRun local,
+                                                        RuntimeException failure) {
+        RunPhase previous = local.phase.getAndSet(RunPhase.FINALIZING);
+        if (previous == RunPhase.CANCEL_REQUESTED
+                || failure instanceof AllocationException allocationFailure && allocationFailure.code() == ErrorCode.CANCELLED) {
+            try {
+                long finishedAt = System.currentTimeMillis();
+                repository.update(pending.cancelled(finishedAt));
+                notify(new AllocationListener.Cancelled(pending.runId(), finishedAt));
+                return RunRepository.Status.CANCELLED;
+            } catch (RuntimeException persistenceFailure) {
+                failure = persistenceFailure;
+            }
+        }
+        ErrorCode code = failure instanceof AllocationException allocationFailure
+                ? allocationFailure.code() : ErrorCode.INTERNAL;
+        String message = failure instanceof AllocationException ? failure.getMessage() : failure.toString();
+        return recordFailure(pending, code, truncate(message), failure) ? RunRepository.Status.FAILED : null;
     }
 
     /**

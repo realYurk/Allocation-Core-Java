@@ -37,13 +37,12 @@ public interface AllocationTemplate {
     /**
      * Asks a queued or running run to stop.
      *
-     * <p>Cooperative, not preemptive: the run stops at the next pool batch boundary, keeps every pool it
-     * already finished in its own accounting, and publishes nothing. Returns {@code false} when there is
-     * nothing to cancel — the run has already reached a terminal state, is unknown, or is not owned by
-     * this process (a run left {@code RUNNING} by a previous process cannot be stopped from here, and
-     * saying otherwise would be a promise this call cannot keep).
+     * <p>The engine checks for cancellation between pool batches and before publication. A run that
+     * has begun finalizing, already accepted cancellation, belongs to another process, or is invisible
+     * to the caller returns {@code false}.
      *
-     * @return {@code true} if the stop order was accepted, meaning the run will end {@code CANCELLED}
+     * @return {@code true} if the cancellation was accepted and will be recorded as {@code CANCELLED}
+     *         when the repository is available
      */
     boolean cancel(String runId);
 

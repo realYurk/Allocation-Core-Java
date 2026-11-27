@@ -23,23 +23,33 @@ import java.util.concurrent.TimeUnit;
  */
 final class BlockingRepository implements RunRepository {
 
-    private final InMemoryRunRepository delegate = new InMemoryRunRepository();
+    private final RunRepository delegate;
     private final Set<String> seenPools = new HashSet<>();
     private final int blockOnPool;
     private final CountDownLatch reached;
     private final CountDownLatch released = new CountDownLatch(1);
 
-    private BlockingRepository(int blockOnPool) {
+    private BlockingRepository(int blockOnPool, RunRepository delegate) {
+        this.delegate = delegate;
         this.blockOnPool = blockOnPool;
         this.reached = new CountDownLatch(1);
     }
 
     /** Blocks the first evidence line of the given 1-based pool, counting pools in stage order. */
     static BlockingRepository blockOnPool(int oneBasedPool) {
+        return blockOnPool(oneBasedPool, new InMemoryRunRepository());
+    }
+
+    static BlockingRepository blockOnPool(int oneBasedPool, RunRepository delegate) {
         if (oneBasedPool < 1) {
             throw new IllegalArgumentException("pool index is 1-based");
         }
-        return new BlockingRepository(oneBasedPool);
+        return new BlockingRepository(oneBasedPool, delegate);
+    }
+
+    /** Blocks the writer after allocation returns, just before committing evidence. */
+    static BlockingRepository blockOnCommit() {
+        return new BlockingRepository(0, new InMemoryRunRepository());
     }
 
     /** Waits until the run has reached the chosen pool. */
@@ -70,9 +80,9 @@ final class BlockingRepository implements RunRepository {
             public void line(RunSink.LedgerLine line) {
                 // Only the coordinator thread writes evidence (RunSink guarantees it), so the set needs
                 // no synchronisation even though the test thread reads the latch.
-                if (seenPools.add(line.stage() + '\u0000' + line.pool()) && seenPools.size() == blockOnPool) {
-                    reached.countDown();
-                    awaitRelease();
+                if (blockOnPool > 0 && seenPools.add(line.stage() + '\u0000' + line.pool())
+                        && seenPools.size() == blockOnPool) {
+                    pause();
                 }
                 inner.line(line);
             }
@@ -84,6 +94,9 @@ final class BlockingRepository implements RunRepository {
 
             @Override
             public void commit() {
+                if (blockOnPool == 0) {
+                    pause();
+                }
                 inner.commit();
             }
 
@@ -94,7 +107,8 @@ final class BlockingRepository implements RunRepository {
         };
     }
 
-    private void awaitRelease() {
+    private void pause() {
+        reached.countDown();
         try {
             released.await(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
