@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * In-memory persistence, for previews, tests, and a single-node deployment that does not want a
@@ -28,8 +29,7 @@ public final class InMemoryRunRepository implements RunRepository {
     private final Map<String, RunRecord> runs = new ConcurrentHashMap<>();
     /** Run to tenant, empty string when there is no tenant context. */
     private final Map<String, String> tenantOf = new ConcurrentHashMap<>();
-    /** {@code tenant + '\u0000' + key}, because a key is only unique within a tenant. */
-    private final Map<String, String> byIdempotencyKey = new ConcurrentHashMap<>();
+    private final Map<TenantKey, String> byIdempotencyKey = new ConcurrentHashMap<>();
     private final Map<String, List<PoolRecord>> pools = new ConcurrentHashMap<>();
     private final Map<String, List<RunSink.LedgerLine>> lines = new ConcurrentHashMap<>();
     private final Map<String, List<RunSink.ResultLine>> results = new ConcurrentHashMap<>();
@@ -48,8 +48,7 @@ public final class InMemoryRunRepository implements RunRepository {
         return tenant == null || tenant.isEmpty() ? null : tenant;
     }
 
-    private static String key(String tenant, String idempotencyKey) {
-        return (tenant == null ? "" : tenant) + '\u0000' + idempotencyKey;
+    private record TenantKey(String tenant, String idempotencyKey) {
     }
 
     @Override
@@ -97,6 +96,21 @@ public final class InMemoryRunRepository implements RunRepository {
     }
 
     @Override
+    public RunRecord writeAndPublish(String runId, Function<EvidenceWriter, RunRecord> write) {
+        requireUnfinished(runId);
+        try (EvidenceWriter writer = openEvidence(runId)) {
+            RunRecord published = write.apply(writer);
+            published.requirePublicationOf(runId);
+            synchronized (this) {
+                RunRecord next = transition(published);
+                writer.commit();
+                runs.put(runId, next);
+                return next;
+            }
+        }
+    }
+
+    @Override
     public Optional<RunRecord> find(String runId) {
         RunRecord record = runs.get(runId);
         if (record == null) {
@@ -118,8 +132,8 @@ public final class InMemoryRunRepository implements RunRepository {
         }
         // Scoped the same way the database repository scopes it: a key is unique within a tenant, and
         // "no context" is the empty tenant. See JdbcRunRepository#findByIdempotencyKey.
-        String runId = byIdempotencyKey.get(key(tenant(), idempotencyKey));
-        return runId == null ? Optional.empty() : find(runId);
+        String runId = byIdempotencyKey.get(new TenantKey(tenant(), idempotencyKey));
+        return runId == null ? Optional.empty() : Optional.ofNullable(runs.get(runId));
     }
 
     @Override
@@ -137,8 +151,10 @@ public final class InMemoryRunRepository implements RunRepository {
             throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT, "run " + run.runId() + " already exists");
         }
         String tenant = tenant();
+        TenantKey key = null;
         if (run.idempotencyKey() != null) {
-            String existing = byIdempotencyKey.putIfAbsent(key(tenant, run.idempotencyKey()), run.runId());
+            key = new TenantKey(tenant, run.idempotencyKey());
+            String existing = byIdempotencyKey.get(key);
             if (existing != null) {
                 throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
                         "idempotency key " + run.idempotencyKey() + " already used by run " + existing);
@@ -146,11 +162,31 @@ public final class InMemoryRunRepository implements RunRepository {
         }
         tenantOf.put(run.runId(), tenant == null ? "" : tenant);
         runs.put(run.runId(), run);
+        if (key != null) {
+            byIdempotencyKey.put(key, run.runId());
+        }
     }
 
     @Override
-    public void update(RunRecord run) {
-        runs.put(run.runId(), run);
+    public synchronized void update(RunRecord run) {
+        runs.put(run.runId(), transition(run));
+    }
+
+    private RunRecord transition(RunRecord run) {
+        RunRecord current = requireUnfinished(run.runId());
+        return new RunRecord(current.runId(), current.ruleCode(), current.ruleSha256(), current.ruleJson(),
+                current.idempotencyKey(), current.requestSha256(), current.precision(), run.status(), run.inputAmount(),
+                run.outputAmount(), run.poolCount(), run.rowCount(), run.failureCode(), run.failureMessage(),
+                current.startedAtEpochMs(), run.finishedAtEpochMs());
+    }
+
+    private RunRecord requireUnfinished(String runId) {
+        RunRecord current = runs.get(runId);
+        if (current == null || current.status().terminal()) {
+            throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
+                    "run " + runId + " is missing or already finished");
+        }
+        return current;
     }
 
     @Override

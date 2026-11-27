@@ -10,6 +10,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.sql.DataSource;
 import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -17,6 +21,9 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -254,6 +261,83 @@ class JdbcRunRepositoryTest {
         assertEquals(0, repository.pools("01DISCARD").size(),
                 "a failed run must not leave evidence that looks like an answer");
         assertEquals(0, repository.resultCount("01DISCARD"));
+    }
+
+    @Test
+    void lostCommitAcknowledgementKeepsThePublishedLedger() {
+        var run = state("01KEEP", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var expected = run.published(60, 60, 1, 1, 1_700_000_001_000L);
+        var acknowledgementLost = new AtomicBoolean();
+        DataSource lossyDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
+            Object response = invoke(connection, call, args);
+            if (call.getName().equals("commit") && acknowledgementLost.compareAndSet(false, true)) {
+                throw new SQLException("commit reply lost", "08006");
+            }
+            return response;
+        }));
+        var lossyRepository = new JdbcRunRepository(lossyDatabase);
+        var published = lossyRepository.writeAndPublish(run.runId(), writer -> {
+            writer.result(new RunSink.ResultLine("st1", "row-1", new Coord(new String[]{"P1", "A1"}), 60L));
+            return expected;
+        });
+
+        assertTrue(acknowledgementLost.get());
+        assertEquals(expected, published);
+        assertEquals(expected, repository.find(run.runId()).orElseThrow());
+        assertEquals(1, repository.resultCount(run.runId()));
+    }
+
+    @Test
+    void failedRollbackDiscardsEvidenceOnAFreshConnection() {
+        var run = state("01ROLLBACK", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var commits = new AtomicInteger();
+        var rollbackRejected = new AtomicBoolean();
+        var faultyDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
+            if (call.getName().equals("commit") && commits.incrementAndGet() == 2) {
+                throw new SQLException("publication commit rejected", "08006");
+            }
+            if (call.getName().equals("rollback") && rollbackRejected.compareAndSet(false, true)) {
+                throw new SQLException("rollback rejected", "08006");
+            }
+            return invoke(connection, call, args);
+        }));
+        var faultyRepository = new JdbcRunRepository(faultyDatabase);
+        var coord = new Coord(new String[]{"P1", "A1"});
+
+        assertThrows(AllocationException.class, () -> faultyRepository.writeAndPublish(run.runId(), writer -> {
+            for (int i = 0; i < 1_005; i++) {
+                writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1L));
+            }
+            return run.published(1_005L, 1_005L, 1, 1_005L, 1_700_000_001_000L);
+        }));
+
+        assertTrue(rollbackRejected.get());
+        assertEquals(3, commits.get(), "one batch commit, one rejected publication, one cleanup commit");
+        assertEquals(run, repository.find(run.runId()).orElseThrow());
+        assertEquals(0, repository.resultCount(run.runId()));
+    }
+
+    private DataSource wrapConnections(Function<Connection, Connection> wrapper) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+                new Class<?>[]{DataSource.class}, (proxy, method, args) -> {
+                    Object result = invoke(dataSource, method, args);
+                    return result instanceof Connection connection ? wrapper.apply(connection) : result;
+                });
+    }
+
+    private static Connection interceptConnection(Connection connection, InvocationHandler handler) {
+        return (Connection) Proxy.newProxyInstance(connection.getClass().getClassLoader(),
+                new Class<?>[]{Connection.class}, handler);
+    }
+
+    private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause();
+        }
     }
 
     @Test

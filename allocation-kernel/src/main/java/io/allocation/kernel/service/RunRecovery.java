@@ -1,5 +1,6 @@
 package io.allocation.kernel.service;
 
+import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 
 import java.util.List;
@@ -63,8 +64,16 @@ public final class RunRecovery {
                 if (record.startedAtEpochMs() >= startedBeforeEpochMs) {
                     continue;
                 }
-                repository.update(record.failed(ErrorCode.ABANDONED.code(), MESSAGE,
-                        System.currentTimeMillis()));
+                try {
+                    repository.update(record.failed(ErrorCode.ABANDONED.code(), MESSAGE,
+                            System.currentTimeMillis()));
+                } catch (AllocationException failure) {
+                    if (failure.code() == ErrorCode.IDEMPOTENCY_CONFLICT
+                            && repository.find(record.runId()).map(run -> run.status().terminal()).orElse(true)) {
+                        continue;
+                    }
+                    throw failure;
+                }
                 if (wasAbandoned(repository.find(record.runId()))) {
                     abandoned++;
                 }

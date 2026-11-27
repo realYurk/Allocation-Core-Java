@@ -96,6 +96,7 @@ public class AllocationExceptionHandler {
                     HttpStatus.CONFLICT;
             case REQUEST_TOO_LARGE -> HttpStatus.PAYLOAD_TOO_LARGE;
             case TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
+            case SERVICE_CLOSED -> HttpStatus.SERVICE_UNAVAILABLE;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
             // Also the answer for a run that exists but belongs to another tenant: telling the two apart
             // would confirm the id, and an id is the only thing standing between a stranger and the run.

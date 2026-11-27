@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -353,6 +354,55 @@ class DefaultAllocationTemplateTest {
 
     private RunCommand csvRun(String key, RunCommand.Options options) {
         return new RunCommand("rule", new AmountSource.Csv(directory), key, options);
+    }
+
+    @Test
+    void rejectsNewRunsAfterCloseWithoutPersistingThem() {
+        template.close();
+
+        AllocationException refused = assertThrows(AllocationException.class,
+                () -> template.submit(csvRun("closed", RunCommand.Options.defaults())));
+        assertEquals("ALLOC_017", refused.code().code());
+        assertTrue(repository.findByIdempotencyKey("closed").isEmpty());
+    }
+
+    @Test
+    void closingDuringDispatchRecordsAFailedRunInsteadOfStrandingIt() {
+        var engine = new AtomicReference<DefaultAllocationTemplate>();
+        AllocationListener listener = event -> {
+            if (event instanceof AllocationListener.Submitted) {
+                engine.get().close();
+            }
+        };
+        try (var closing = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"), 1, listener)) {
+            engine.set(closing);
+            RunCommand command = csvRun("closing", RunCommand.Options.defaults());
+            var receipt = closing.submit(command);
+
+            assertEquals(RunRepository.Status.FAILED, receipt.status());
+            assertEquals("ALLOC_017", closing.status(receipt.runId()).failureCode());
+            var replay = closing.submit(command);
+            assertEquals(receipt.runId(), replay.runId());
+            assertTrue(replay.idempotentReplay());
+        }
+    }
+
+    @Test
+    void closingAllowsADispatchedRunToFinish() {
+        var blocked = BlockingRepository.blockOnPool(1);
+        try (var draining = new DefaultAllocationTemplate(blocked, new DirectoryRuleResolver(directory),
+                directory.resolve("work"), 1)) {
+            var receipt = draining.submit(csvRun("draining", RunCommand.Options.defaults()));
+            try {
+                assertTrue(blocked.awaitReached(), "worker did not reach the first pool");
+                draining.close();
+            } finally {
+                blocked.release();
+            }
+            assertEquals(RunRepository.Status.PUBLISHED,
+                    draining.await(receipt.runId(), Duration.ofSeconds(10)).status());
+        }
     }
 
     @Test

@@ -17,13 +17,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Persistence through plain JDBC, against the schema in {@code ddl/}.
  *
- * <p>Three tables, one job each: {@code allocation_run} is the audit spine, {@code allocation_pool} is
- * the balance proof, {@code allocation_result} is the answer. The ledger and the lineage file stay on
- * disk because they exist to be read as files; the three database tables exist to be queried.
+ * <p>{@code allocation_run} stores run metadata, {@code allocation_pool} records conservation,
+ * {@code allocation_line} records allocation decisions, and {@code allocation_result} stores outputs.
  *
  * <p>Three properties are enforced here rather than trusted to the caller:
  *
@@ -181,12 +181,70 @@ public final class JdbcRunRepository implements RunRepository {
 
     @Override
     public EvidenceWriter openEvidence(String runId) {
+        return openJdbcEvidence(runId, false);
+    }
+
+    @Override
+    public RunRecord writeAndPublish(String runId, Function<EvidenceWriter, RunRecord> write) {
+        RunRecord published = null;
+        try (JdbcEvidenceWriter writer = openJdbcEvidence(runId, true)) {
+            RunRecord candidate = write.apply(writer);
+            candidate.requirePublicationOf(runId);
+            published = candidate;
+            writer.finish(published);
+            return published;
+        } catch (RuntimeException failure) {
+            if (published != null && publicationWasCommitted(published, failure)) {
+                return published;
+            }
+            throw failure;
+        }
+    }
+
+    /** Checks the recorded result only after the failed writer has released its connection. */
+    private boolean publicationWasCommitted(RunRecord published, RuntimeException failure) {
         try {
-            Connection connection = dataSource.getConnection();
+            return find(published.runId()).filter(published::equals).isPresent();
+        } catch (RuntimeException lookupFailure) {
+            if (lookupFailure != failure) {
+                failure.addSuppressed(lookupFailure);
+            }
+            return false;
+        }
+    }
+
+    private JdbcEvidenceWriter openJdbcEvidence(String runId, boolean checkUnfinished) {
+        Connection connection = null;
+        try {
+            connection = dataSource.getConnection();
+            if (checkUnfinished) {
+                requireUnfinished(connection, runId);
+            }
             connection.setAutoCommit(false);
             return new JdbcEvidenceWriter(runId, connection);
         } catch (SQLException e) {
+            closeQuietly(connection);
             throw translate("open an evidence writer", e);
+        } catch (RuntimeException e) {
+            closeQuietly(connection);
+            throw e;
+        }
+    }
+
+    private static void requireUnfinished(Connection connection, String runId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM allocation_run WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')")) {
+            statement.setString(1, runId);
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) {
+                    throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
+                            "run " + runId + " is missing or already finished");
+                }
+            }
+        }
+        // Release the read snapshot before starting evidence writes when the pool defaults to manual commit.
+        if (!connection.getAutoCommit()) {
+            connection.rollback();
         }
     }
 
@@ -280,24 +338,36 @@ public final class JdbcRunRepository implements RunRepository {
         }
 
         private void flush() throws SQLException {
+            writeBatch();
+            connection.commit();
+        }
+
+        private void writeBatch() throws SQLException {
             poolStatement.executeBatch();
             lineStatement.executeBatch();
             resultStatement.executeBatch();
-            connection.commit();
             pending = 0;
         }
 
         @Override
         public void commit() {
+            finish(null);
+        }
+
+        private void finish(RunRecord published) {
             if (committed) {
                 throw new AllocationException(ErrorCode.INTERNAL,
                         "evidence for " + runId + " was committed twice");
             }
             try {
-                flush();
+                writeBatch();
+                if (published != null) {
+                    updateRun(connection, published);
+                }
+                connection.commit();
                 committed = true;
             } catch (SQLException e) {
-                throw translate("commit evidence", e);
+                throw translate(published == null ? "commit evidence" : "publish a run", e);
             }
         }
 
@@ -309,12 +379,15 @@ public final class JdbcRunRepository implements RunRepository {
             closed = true;
             try {
                 if (!committed) {
+                    Connection cleanupConnection = connection;
                     try {
                         connection.rollback();
-                    } catch (SQLException ignored) {
-                        // The rollback failing is not interesting; the discard below is what matters.
+                    } catch (SQLException rollbackFailure) {
+                        // Cleanup must never commit the unfinished transaction after a failed rollback.
+                        closeQuietly(connection);
+                        cleanupConnection = null;
                     }
-                    discardEvidence(runId, connection);
+                    discardEvidence(runId, cleanupConnection);
                 }
             } finally {
                 closeQuietly(resultStatement, lineStatement, poolStatement, connection);
@@ -329,6 +402,8 @@ public final class JdbcRunRepository implements RunRepository {
      * to discard is logged rather than thrown: it must not replace the error that caused the run to fail.
      */
     private void discardEvidence(String runId, Connection preferred) {
+        // A failed commit call can mean the server committed and only its reply was lost.
+        String unpublished = " AND NOT EXISTS (SELECT 1 FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED')";
         String[] statements = {
                 "DELETE FROM allocation_result WHERE run_id = ?",
                 "DELETE FROM allocation_line WHERE run_id = ?",
@@ -342,8 +417,9 @@ public final class JdbcRunRepository implements RunRepository {
                 connection.setAutoCommit(false);
             }
             for (String sql : statements) {
-                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                try (PreparedStatement statement = connection.prepareStatement(sql + unpublished)) {
                     statement.setString(1, runId);
+                    statement.setString(2, runId);
                     statement.executeUpdate();
                 }
             }
@@ -490,37 +566,28 @@ public final class JdbcRunRepository implements RunRepository {
      */
     @Override
     public void update(RunRecord run) {
-        try (Connection connection = dataSource.getConnection()) {
-            connection.setAutoCommit(false);
-            try (PreparedStatement statement = connection.prepareStatement(UPDATE_RUN)) {
-                statement.setString(1, run.status().name());
-                statement.setLong(2, run.inputAmount());
-                statement.setLong(3, run.outputAmount());
-                statement.setInt(4, run.poolCount());
-                statement.setLong(5, run.rowCount());
-                statement.setString(6, run.failureCode());
-                statement.setString(7, run.failureMessage());
-                if (run.finishedAtEpochMs() == null) {
-                    statement.setNull(8, java.sql.Types.BIGINT);
-                } else {
-                    statement.setLong(8, run.finishedAtEpochMs());
-                }
-                statement.setString(9, run.runId());
-                int updated = statement.executeUpdate();
-                connection.commit();
-                if (updated == 0) {
-                    // Either the run does not exist, or it already reached a terminal status. Both are
-                    // caller errors; silently succeeding would let a second publish overwrite history.
-                    throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
-                            "run " + run.runId() + " is missing or already finished; " + run.status()
-                                    + " was not applied");
-                }
-            } catch (SQLException e) {
-                connection.rollback();
-                throw translate("update a run", e);
+        inTransaction("update a run", connection -> updateRun(connection, run));
+    }
+
+    private static void updateRun(Connection connection, RunRecord run) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(UPDATE_RUN)) {
+            statement.setString(1, run.status().name());
+            statement.setLong(2, run.inputAmount());
+            statement.setLong(3, run.outputAmount());
+            statement.setInt(4, run.poolCount());
+            statement.setLong(5, run.rowCount());
+            statement.setString(6, run.failureCode());
+            statement.setString(7, run.failureMessage());
+            if (run.finishedAtEpochMs() == null) {
+                statement.setNull(8, java.sql.Types.BIGINT);
+            } else {
+                statement.setLong(8, run.finishedAtEpochMs());
             }
-        } catch (SQLException e) {
-            throw translate("update a run", e);
+            statement.setString(9, run.runId());
+            if (statement.executeUpdate() == 0) {
+                throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
+                        "run " + run.runId() + " is missing or already finished; " + run.status() + " was not applied");
+            }
         }
     }
 
@@ -783,12 +850,13 @@ public final class JdbcRunRepository implements RunRepository {
             try {
                 work.run(connection);
                 connection.commit();
-            } catch (SQLException e) {
-                connection.rollback();
-                throw e;
-            } catch (RuntimeException e) {
-                connection.rollback();
-                throw e;
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
             }
         } catch (SQLException e) {
             if (isUniqueViolation(e)) {

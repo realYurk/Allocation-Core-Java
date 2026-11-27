@@ -84,7 +84,10 @@ public enum ErrorCode {
     RULE_DIGEST_MISMATCH("ALLOC_015"),
 
     /** A CSV input could not be verified against the fingerprint captured for its run. */
-    INPUT_CHANGED("ALLOC_016");
+    INPUT_CHANGED("ALLOC_016"),
+
+    /** The service stopped accepting work before the run could be dispatched. */
+    SERVICE_CLOSED("ALLOC_017");
 
     private final String code;
 

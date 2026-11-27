@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -88,39 +89,32 @@ class RuleImmutabilityTest {
     }
 
     @Test
-    void aRowWhoseRuleDoesNotHashToItsDigestIsRefusedNotRendered(@TempDir Path directory) throws IOException {
+    void aRowWhoseRuleDoesNotHashToItsDigestIsRefusedNotRendered(@TempDir Path directory)
+            throws IOException, SQLException {
         Files.writeString(directory.resolve("rule.json"), RULE, StandardCharsets.UTF_8);
         Files.writeString(directory.resolve("amounts.csv"), "plant,account,amount\nP1,SRC,100.00\n",
                 StandardCharsets.UTF_8);
         Files.writeString(directory.resolve("drivers.csv"), "plant,account,weight\nP1,A1,1\nP1,A2,1\n",
                 StandardCharsets.UTF_8);
 
-        InMemoryRunRepository repository = new InMemoryRunRepository();
-        DefaultAllocationTemplate template = new DefaultAllocationTemplate(repository,
-                new DirectoryRuleResolver(directory), directory.resolve("work"));
-        try {
-            AllocationTemplate.SubmitResult submitted = template.submit(RunCommand.builder()
-                    .ruleCode("rule")
-                    .source(new AmountSource.Csv(directory))
-                    .build());
+        var database = SchemaFixture.freshDatabase(directory);
+        var repository = new JdbcRunRepository(database);
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"))) {
+            var submitted = template.submit(RunCommand.builder().ruleCode("rule")
+                    .source(new AmountSource.Csv(directory)).build());
             template.await(submitted.runId(), Duration.ofSeconds(10));
 
-            // Simulate a row edited by hand with a SQL client: the stored document no longer matches the
-            // digest the run recorded. Answering with these bytes is a wrong number that looks right.
-            RunRepository.RunRecord record = repository.find(submitted.runId()).orElseThrow();
-            RunRepository.RunRecord tampered = new RunRepository.RunRecord(record.runId(), record.ruleCode(),
-                    record.ruleSha256(), RULE.replace("\"precision\": 2", "\"precision\": 3"),
-                    record.idempotencyKey(), record.requestSha256(), record.precision(), record.status(),
-                    record.inputAmount(), record.outputAmount(), record.poolCount(), record.rowCount(),
-                    record.failureCode(), record.failureMessage(), record.startedAtEpochMs(),
-                    record.finishedAtEpochMs());
-            repository.update(tampered);
+            try (var connection = database.getConnection();
+                 var statement = connection.prepareStatement("UPDATE allocation_run SET rule_json = ? WHERE run_id = ?")) {
+                statement.setString(1, RULE.replace("\"precision\": 2", "\"precision\": 3"));
+                statement.setString(2, submitted.runId());
+                assertEquals(1, statement.executeUpdate());
+            }
 
             AllocationException e = assertThrows(AllocationException.class,
                     () -> template.result(submitted.runId(), 1, 10));
             assertEquals(ErrorCode.RULE_DIGEST_MISMATCH, e.code());
-        } finally {
-            template.close();
         }
     }
 }

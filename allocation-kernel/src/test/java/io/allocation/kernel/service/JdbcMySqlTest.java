@@ -247,6 +247,29 @@ class JdbcMySqlTest {
         }
     }
 
+    @Test
+    void aTerminalStateWonByRecoveryDiscardsAlreadyFlushedEvidence() {
+        var running = state("mysql-recovery-wins", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(running);
+        var recovered = running.failed(ErrorCode.ABANDONED.code(), "process stopped", 1_700_000_001_000L);
+
+        AllocationException conflict = assertThrows(AllocationException.class,
+                () -> repository.writeAndPublish(running.runId(), writer -> {
+                    for (int i = 0; i < 1_005; i++) {
+                        writer.result(new RunSink.ResultLine("st1", "row-" + i,
+                                new Coord(new String[]{"P1", "A1"}), 1L));
+                    }
+                    assertEquals(1_000, repository.resultCount(running.runId()),
+                            "the first batch is already staged on a separate connection");
+                    repository.update(recovered);
+                    return running.published(1_005L, 1_005L, 1, 1_005L, 1_700_000_002_000L);
+                }));
+
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.code());
+        assertEquals(recovered, repository.find(running.runId()).orElseThrow());
+        assertEquals(0, repository.resultCount(running.runId()));
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void awaitTerminal(String runId) {

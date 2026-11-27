@@ -43,6 +43,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -174,6 +175,9 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 return new SubmitResult(record.runId(), record.status(), true);
             }
         }
+        if (workers.isShutdown()) {
+            throw new AllocationException(ErrorCode.SERVICE_CLOSED, "allocation service is closed");
+        }
         if (!admission.tryAcquire()) {
             throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE, "allocation queue is full");
         }
@@ -202,16 +206,32 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         liveProgress.put(pending.runId(), progress);
         notify(new AllocationListener.Submitted(pending.runId(), rule.code(), false,
                 System.currentTimeMillis()));
-        workers.execute(() -> {
+        try {
+            workers.execute(() -> {
+                try {
+                    executeRun(pending, rule, plan, command, input, progress);
+                } finally {
+                    releaseLocalRun(pending.runId());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            String message = "allocation service closed before dispatching run " + pending.runId();
             try {
-                executeRun(pending, rule, plan, command, input, progress);
+                if (recordFailure(pending, ErrorCode.SERVICE_CLOSED, message, e)) {
+                    return new SubmitResult(pending.runId(), RunRepository.Status.FAILED, false);
+                }
+                throw new AllocationException(ErrorCode.SERVICE_CLOSED, message, e);
             } finally {
-                cancellations.remove(pending.runId());
-                liveProgress.remove(pending.runId());
-                admission.release();
+                releaseLocalRun(pending.runId());
             }
-        });
+        }
         return new SubmitResult(pending.runId(), RunRepository.Status.PENDING, false);
+    }
+
+    private void releaseLocalRun(String runId) {
+        cancellations.remove(runId);
+        liveProgress.remove(runId);
+        admission.release();
     }
 
     @Override
@@ -381,45 +401,39 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     private void executeRun(RunRepository.RunRecord pending, RuleResolver.RuleDocument rule,
                             Plan plan, RunCommand command, AllocationInput data,
                             AtomicReference<RunView.Progress> progress) {
-        repository.update(pending.withStatus(RunRepository.Status.RUNNING));
-        notify(new AllocationListener.Started(pending.runId(), System.currentTimeMillis()));
-        AtomicBoolean cancelled = cancellations.get(pending.runId());
-        RunRepository.EvidenceWriter writer = repository.openEvidence(pending.runId());
         try {
-            RepositorySink sink = new RepositorySink(writer, command.options().retainResultLines());
-            RunSummary summary = Executor.execute(plan, rule.sha256(), data, sink,
-                    new Executor.Options(command.options().workers(),
-                            command.options().failOnMissingTarget(),
-                            command.options().maxRowsInMemory()),
-                    cancelled == null ? Executor.Cancellation.none() : cancelled::get,
-                    (stageId, totalPools, completedPools, rows) -> progress.set(
-                            new RunView.Progress(stageId, completedPools, totalPools, rows)));
+            repository.update(pending.withStatus(RunRepository.Status.RUNNING));
+            notify(new AllocationListener.Started(pending.runId(), System.currentTimeMillis()));
+            AtomicBoolean cancelled = cancellations.get(pending.runId());
+            RunRepository.RunRecord published = repository.writeAndPublish(pending.runId(), writer -> {
+                RepositorySink sink = new RepositorySink(writer, command.options().retainResultLines());
+                RunSummary summary = Executor.execute(plan, rule.sha256(), data, sink,
+                        new Executor.Options(command.options().workers(),
+                                command.options().failOnMissingTarget(), command.options().maxRowsInMemory()),
+                        cancelled == null ? Executor.Cancellation.none() : cancelled::get,
+                        (stageId, totalPools, completedPools, rows) -> progress.set(
+                                new RunView.Progress(stageId, completedPools, totalPools, rows)));
 
-            // Evidence first, status second. A poller that sees PUBLISHED can therefore always read a
-            // complete result set, which is the only ordering that makes the status meaningful.
-            writer.commit();
-            // The executor's totals, not the sink's: on a multi-stage rule the sum of the stage inputs is a
-            // multiple of what the run actually moved, and the record must answer "how much did this run
-            // allocate" once.
-            RunRepository.RunRecord published = pending.published(summary.inputAmount(), summary.outputAmount(),
-                    (int) sink.poolRows(), sink.resultRows(), System.currentTimeMillis());
-            repository.update(published);
-            notify(new AllocationListener.Published(pending.runId(), summary.inputAmount(), summary.outputAmount(),
-                    (int) sink.poolRows(), sink.resultRows(), published.finishedAtEpochMs()));
+                // The executor counts amounts once across the DAG, including multi-stage rules.
+                return pending.published(summary.inputAmount(), summary.outputAmount(),
+                        (int) sink.poolRows(), sink.resultRows(), System.currentTimeMillis());
+            });
+            notify(new AllocationListener.Published(published.runId(), published.inputAmount(), published.outputAmount(),
+                    published.poolCount(), published.rowCount(), published.finishedAtEpochMs()));
         } catch (AllocationException e) {
             if (e.code() == ErrorCode.CANCELLED) {
-                // No commit, so the writer's close discards everything this run produced: a cancelled run
-                // must not leave rows that a later reader could mistake for an answer.
-                repository.update(pending.cancelled(System.currentTimeMillis()));
-                notify(new AllocationListener.Cancelled(pending.runId(), System.currentTimeMillis()));
+                try {
+                    repository.update(pending.cancelled(System.currentTimeMillis()));
+                    notify(new AllocationListener.Cancelled(pending.runId(), System.currentTimeMillis()));
+                } catch (RuntimeException persistenceFailure) {
+                    recordFailure(pending, ErrorCode.INTERNAL, truncate(String.valueOf(persistenceFailure)),
+                            persistenceFailure);
+                }
                 return;
             }
-            recordFailure(pending, e.code().code(), truncate(e.getMessage()), e, e.code());
+            recordFailure(pending, e.code(), truncate(e.getMessage()), e);
         } catch (RuntimeException e) {
-            recordFailure(pending, ErrorCode.INTERNAL.code(), truncate(String.valueOf(e)), e, ErrorCode.INTERNAL);
-        } finally {
-            // No-op after a successful commit; otherwise it discards whatever the failed run wrote.
-            writer.close();
+            recordFailure(pending, ErrorCode.INTERNAL, truncate(String.valueOf(e)), e);
         }
     }
 
@@ -452,16 +466,19 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
      * record could not be recorded is the only thing left to do, and it goes to the JDK logger because
      * the kernel carries no logging dependency.
      */
-    private void recordFailure(RunRepository.RunRecord pending, String code, String message, RuntimeException cause,
-                               ErrorCode taxonomy) {
+    private boolean recordFailure(RunRepository.RunRecord pending, ErrorCode code, String message,
+                                  RuntimeException cause) {
+        boolean recorded = false;
         try {
-            repository.update(pending.failed(code, message, System.currentTimeMillis()));
+            repository.update(pending.failed(code.code(), message, System.currentTimeMillis()));
+            recorded = true;
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.ERROR,
-                    "run " + pending.runId() + " failed with " + code + " and could not be marked failed: " + e,
+                    "run " + pending.runId() + " failed with " + code.code() + " and could not be marked failed: " + e,
                     cause);
         }
-        notify(new AllocationListener.Failed(pending.runId(), taxonomy, message, System.currentTimeMillis()));
+        notify(new AllocationListener.Failed(pending.runId(), code, message, System.currentTimeMillis()));
+        return recorded;
     }
 
     private static String truncate(String text) {

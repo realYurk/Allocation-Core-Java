@@ -4,6 +4,7 @@ import io.allocation.kernel.exec.RunSink;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Persistence port for runs and their evidence.
@@ -78,6 +79,12 @@ public interface RunRepository {
                     Status.CANCELLED, inputAmount, outputAmount, poolCount, rowCount, null, null,
                     startedAtEpochMs, finishedAt);
         }
+
+        void requirePublicationOf(String expectedRunId) {
+            if (status != Status.PUBLISHED || !runId.equals(expectedRunId)) {
+                throw new IllegalArgumentException("expected a PUBLISHED record for run " + expectedRunId);
+            }
+        }
     }
 
     /** One pool's balance evidence. */
@@ -120,6 +127,23 @@ public interface RunRepository {
     EvidenceWriter openEvidence(String runId);
 
     /**
+     * Writes an unfinished run's evidence and publishes the returned terminal record. The caller
+     * owns the run exclusively. The callback leaves committing and closing to this method.
+     * A repository can override this method to commit its evidence and status together. The default
+     * releases the writer before requesting the status update.
+     */
+    default RunRecord writeAndPublish(String runId, Function<EvidenceWriter, RunRecord> write) {
+        RunRecord published;
+        try (EvidenceWriter writer = openEvidence(runId)) {
+            published = write.apply(writer);
+            published.requirePublicationOf(runId);
+            writer.commit();
+        }
+        update(published);
+        return published;
+    }
+
+    /**
      * The run, if this caller may see it.
      *
      * <p>An implementation that is scoped by {@link TenantProvider} returns empty for a run of another
@@ -154,6 +178,7 @@ public interface RunRepository {
     /** Inserts a new run; must fail if the id or the idempotency key already exists. */
     void insert(RunRecord run);
 
+    /** Updates an existing unfinished run. A missing or terminal run is an idempotency conflict. */
     void update(RunRecord run);
 
     /**

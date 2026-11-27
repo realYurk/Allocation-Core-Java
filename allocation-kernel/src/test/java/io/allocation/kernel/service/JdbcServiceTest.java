@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -67,6 +68,7 @@ class JdbcServiceTest {
 
     private JdbcRunRepository repository;
     private DefaultAllocationTemplate template;
+    private DataSource database;
 
     @BeforeEach
     void setUp() throws IOException, SQLException {
@@ -74,7 +76,8 @@ class JdbcServiceTest {
         amounts("P1,SRC,100.00\n");
         Files.writeString(directory.resolve("drivers.csv"), "plant,account,weight\nP1,A1,1\nP1,A2,1\n",
                 StandardCharsets.UTF_8);
-        repository = new JdbcRunRepository(SchemaFixture.freshDatabase(directory));
+        database = SchemaFixture.freshDatabase(directory);
+        repository = new JdbcRunRepository(database);
         template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
                 directory.resolve("work"));
     }
@@ -192,6 +195,47 @@ class JdbcServiceTest {
 
         AllocationException e = assertThrows(AllocationException.class, () -> template.result(runId, 1, 10));
         assertEquals(ErrorCode.RESULT_NOT_PUBLISHED, e.code());
+    }
+
+    @Test
+    void publicationFailureDiscardsEarlierCommittedBatches() throws IOException, SQLException {
+        StringBuilder costs = new StringBuilder();
+        StringBuilder weights = new StringBuilder("plant,account,weight\n");
+        for (int i = 0; i < 251; i++) {
+            costs.append("P").append(i).append(",SRC,100.00\n");
+            weights.append("P").append(i).append(",A1,1\n").append("P").append(i).append(",A2,1\n");
+        }
+        amounts(costs.toString());
+        Files.writeString(directory.resolve("drivers.csv"), weights);
+        executeSql("""
+                CREATE TRIGGER reject_publication BEFORE UPDATE OF status ON allocation_run
+                WHEN NEW.status = 'PUBLISHED'
+                BEGIN SELECT RAISE(ABORT, 'forced publication failure'); END
+                """);
+
+        String runId = submit();
+
+        assertEquals(RunRepository.Status.FAILED, template.status(runId).status());
+        assertEquals(ErrorCode.INTERNAL.code(), template.status(runId).failureCode());
+        assertTrue(repository.pools(runId).isEmpty());
+        assertTrue(repository.lines(runId).isEmpty());
+        assertEquals(0, repository.resultCount(runId));
+    }
+
+    @Test
+    void failingToOpenTheEvidenceWriterStillRecordsFailure() throws SQLException {
+        executeSql("DROP TABLE allocation_line");
+
+        String runId = submit();
+
+        assertEquals(RunRepository.Status.FAILED, template.status(runId).status());
+        assertEquals(ErrorCode.INTERNAL.code(), template.status(runId).failureCode());
+    }
+
+    private void executeSql(String sql) throws SQLException {
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
     }
 
     @Test

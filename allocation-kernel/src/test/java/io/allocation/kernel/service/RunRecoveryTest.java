@@ -70,12 +70,13 @@ class RunRecoveryTest {
         RunRepository racing = new Delegating(repository) {
             @Override
             public void update(RunRepository.RunRecord run) {
-                // The other process finishes it first; nothing is applied.
+                repository.update(run.published(100L, 100L, 1, 2, BOOT));
+                repository.update(run);
             }
         };
 
         assertEquals(0, RunRecovery.abandonInterrupted(racing, BOOT));
-        assertEquals(RunRepository.Status.RUNNING, repository.find("01RACY").orElseThrow().status());
+        assertEquals(RunRepository.Status.PUBLISHED, repository.find("01RACY").orElseThrow().status());
     }
 
     @Test
