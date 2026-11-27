@@ -165,7 +165,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 RunRepository.RunRecord record = existing.get();
                 if (!record.requestSha256().equals(requestDigest)) {
                     throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
-                            "idempotency key " + key + " was used for a different rule or input");
+                            "idempotency key " + key + " was used for a different rule, input or result policy");
                 }
                 // Reported, but marked as a replay: a host counting submissions per rule wants to see
                 // retries, and a host counting work done wants to skip them. One event answers both.
@@ -810,7 +810,14 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                     "idempotency key " + command.idempotencyKey() + " needs a fingerprint for "
                             + String.join(", ", missing));
         }
-        return SpecCodec.sha256Hex(sb.toString());
+        String dataDigest = SpecCodec.sha256Hex(sb.toString());
+        RunCommand.Options options = command.options();
+        if (options.retainResultLines() && !options.failOnMissingTarget()) {
+            // Keep the legacy digest for the default policy so those stored runs can still replay.
+            return dataDigest;
+        }
+        return SpecCodec.sha256Hex("allocation-execution-policy/1\n" + dataDigest + "\n"
+                + options.retainResultLines() + "\n" + options.failOnMissingTarget());
     }
 
     /**

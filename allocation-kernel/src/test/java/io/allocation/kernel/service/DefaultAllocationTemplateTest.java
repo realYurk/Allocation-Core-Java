@@ -7,6 +7,7 @@ import io.allocation.kernel.exec.AllocationInput;
 import io.allocation.kernel.exec.DriverRow;
 import io.allocation.kernel.exec.InMemoryInput;
 import io.allocation.kernel.exec.Row;
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.reconcile.Reconciler;
 import io.allocation.kernel.spec.SpecCodec;
 import org.junit.jupiter.api.AfterEach;
@@ -328,6 +329,45 @@ class DefaultAllocationTemplateTest {
         assertEquals(first.runId(), second.runId());
         assertTrue(second.idempotentReplay());
         assertEquals(RunRepository.Status.PUBLISHED, second.status());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, true"})
+    void changingResultPolicyConflictsWithAnExistingKey(boolean retainLines, boolean failOnMissingTarget) {
+        var changed = new RunCommand.Options(1, retainLines, failOnMissingTarget);
+        var original = template.submit(csvRun("original-policy", RunCommand.Options.defaults()));
+        template.await(original.runId(), Duration.ofSeconds(5));
+
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, assertThrows(AllocationException.class,
+                () -> template.submit(csvRun("original-policy", changed))).code());
+
+        var submitted = template.submit(csvRun("changed-policy", changed));
+        var replay = template.submit(csvRun("changed-policy", new RunCommand.Options(2, retainLines,
+                failOnMissingTarget, 1)));
+        assertTrue(replay.idempotentReplay());
+        assertEquals(submitted.runId(), replay.runId());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, assertThrows(AllocationException.class,
+                () -> template.submit(csvRun("changed-policy", RunCommand.Options.defaults()))).code());
+        waitForTerminal(submitted.runId());
+    }
+
+    private RunCommand csvRun(String key, RunCommand.Options options) {
+        return new RunCommand("rule", new AmountSource.Csv(directory), key, options);
+    }
+
+    @Test
+    void defaultPolicyReplaysAStoredLegacyDigest() throws IOException {
+        Path rule = directory.resolve("rule.json");
+        String ruleHash = Digests.sha256Hex(rule);
+        String legacyDigest = SpecCodec.sha256Hex("rule:" + ruleHash
+                + "\namounts:amounts=" + Digests.sha256Hex(directory.resolve("amounts.csv"))
+                + "\ndrivers:drivers.weight=" + Digests.sha256Hex(directory.resolve("drivers.csv")));
+        repository.insert(new RunRepository.RunRecord("legacy", "rule", ruleHash, RULE, "legacy-key", legacyDigest,
+                2, RunRepository.Status.PENDING, 0L, 0L, 0, 0L, null, null, 0L, null));
+
+        var replay = template.submit(csvRun("legacy-key", RunCommand.Options.defaults()));
+        assertTrue(replay.idempotentReplay());
+        assertEquals("legacy", replay.runId());
     }
 
     @ParameterizedTest

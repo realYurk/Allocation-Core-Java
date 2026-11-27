@@ -7,8 +7,7 @@ import io.allocation.kernel.exec.Executor;
  *
  * @param ruleCode       rule to execute
  * @param source         where the amounts come from
- * @param idempotencyKey optional; repeating a submission with the same key and the same rule returns
- *                       the original run instead of computing again
+ * @param idempotencyKey optional; the same key, rule, input and result policy replay the original run
  * @param options        execution and retention settings
  */
 public record RunCommand(String ruleCode, AmountSource source, String idempotencyKey, Options options) {

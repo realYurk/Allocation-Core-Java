@@ -19,7 +19,7 @@ public enum ErrorCode {
     /** A pool produced zero eligible targets. Always fatal. */
     NO_ELIGIBLE_DRIVERS("ALLOC_004"),
 
-    /** Idempotency key reused with a different rule or input fingerprint. */
+    /** Idempotency key reused with a different rule, input fingerprint or result policy. */
     IDEMPOTENCY_CONFLICT("ALLOC_005"),
 
     /** Result requested for a run that is not PUBLISHED. */
