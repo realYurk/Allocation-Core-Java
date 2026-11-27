@@ -2,7 +2,13 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.exec.AllocationInput;
+import io.allocation.kernel.exec.DriverRow;
+import io.allocation.kernel.exec.InMemoryInput;
+import io.allocation.kernel.exec.Row;
 import io.allocation.kernel.reconcile.Reconciler;
+import io.allocation.kernel.spec.SpecCodec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,8 +19,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -176,6 +185,110 @@ class DefaultAllocationTemplateTest {
                 PreviewCommand.builder().ruleCode("rule").rows(rows).build()));
 
         assertEquals(ErrorCode.REQUEST_TOO_LARGE, e.code());
+    }
+
+    @Test
+    void customPreviewAndIdempotentRunUseTheSameInMemoryWeights() {
+        var rule = RuleResolver.RuleDocument.fromJson("embedded", RULE, directory);
+        try (var embedded = new DefaultAllocationTemplate(new InMemoryRunRepository(),
+                code -> "embedded".equals(code) ? Optional.of(rule) : Optional.empty(), directory.resolve("work"))) {
+            InMemoryInput input = weightedInput("2");
+            Preview preview = embedded.preview(PreviewCommand.builder().ruleCode("embedded")
+                    .input(input).explain(true).build());
+            assertEquals(List.of("33.33", "66.67"),
+                    preview.lines().stream().map(line -> line.amount().format()).toList());
+
+            var first = embedded.submit(embeddedRun(input));
+            embedded.await(first.runId(), Duration.ofSeconds(5));
+            RunResult published = embedded.result(first.runId(), 1, 10);
+            assertEquals(RunRepository.Status.PUBLISHED, published.status());
+            assertEquals(preview.conservation(), published.conservation());
+            assertEquals(preview.lines(), published.lines());
+
+            var replay = embedded.submit(embeddedRun(weightedInput("2")));
+            assertTrue(replay.idempotentReplay());
+            assertEquals(first.runId(), replay.runId());
+            assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT,
+                    assertThrows(AllocationException.class, () -> embedded.submit(embeddedRun(weightedInput("3"))))
+                            .code());
+        }
+    }
+
+    private static InMemoryInput weightedInput(String secondWeight) {
+        return InMemoryInput.builder(SpecCodec.parse(RULE))
+                .amounts("amounts", List.of(Map.of("plant", "P1", "account", "SRC", "amount", "100.00")))
+                .drivers("drivers", "weight", List.of(
+                        Map.of("plant", "P1", "account", "A1", "weight", "1"),
+                        Map.of("plant", "P1", "account", "A2", "weight", secondWeight)))
+                .build();
+    }
+
+    private static RunCommand embeddedRun(InMemoryInput input) {
+        return RunCommand.builder().ruleCode("embedded").source(new AmountSource.Custom(input))
+                .idempotencyKey("overhead-batch").build();
+    }
+
+    @Test
+    void customPreviewCountsRowsAcrossDatasetsAndReportsPassTotals() throws IOException {
+        Files.writeString(directory.resolve("pass.json"), """
+                {
+                  "schema": "allocation-ir/2.0",
+                  "name": "two sources",
+                  "precision": 2,
+                  "dimensions": ["plant"],
+                  "datasets": {"amounts": {"a": "a.csv", "b": "b.csv"}},
+                  "stages": [{
+                    "id": "out", "operation": "PASS", "inputs": [{"from": "a"}, {"from": "b"}],
+                    "source": {"grouping": {"plant": "AS_IS"}}, "target": {"plant": {"mode": "SOURCE"}}
+                  }]
+                }
+                """);
+
+        class StreamingAmounts implements AllocationInput {
+            int rowsPerDataset = 1;
+
+            @Override public List<Row> readAmounts(String dataset) { throw new AssertionError("must stream"); }
+            @Override public List<DriverRow> readDrivers(String dataset, String field) { throw new AssertionError(); }
+            @Override public String fingerprint(String dataset, String field) { return null; }
+
+            @Override
+            public void forEachAmount(String dataset, Consumer<Row> consumer) {
+                Row row = new Row(new Coord(new String[]{dataset}), 100, new String[]{"1"});
+                for (int i = 0; i < rowsPerDataset; i++) {
+                    consumer.accept(row);
+                }
+            }
+        }
+
+        var input = new StreamingAmounts();
+        var command = PreviewCommand.builder().ruleCode("pass").input(input).build();
+        Preview preview = template.preview(command);
+        assertEquals(2, preview.lines().size());
+        assertEquals(new Preview.Conservation(Money.parse("2.00", 2), Money.parse("2.00", 2), true),
+                preview.conservation());
+
+        input.rowsPerDataset = PreviewCommand.MAX_ROWS / 2 + 1;
+        assertEquals(ErrorCode.REQUEST_TOO_LARGE,
+                assertThrows(AllocationException.class, () -> template.preview(command)).code());
+    }
+
+    @Test
+    void inMemoryInputFreezesSourceRowsAndTheirFingerprint() {
+        String[] members = {"P1", "SRC"};
+        Row row = new Row(new Coord(members), 100, new String[]{"original"});
+        List<Row> original = new ArrayList<>(List.of(row));
+        InMemoryInput input = InMemoryInput.builder(SpecCodec.parse(RULE)).amounts("amounts", () -> original).build();
+        String fingerprint = input.fingerprint("amounts", null);
+        assertNotNull(fingerprint);
+
+        members[0] = "P2";
+        row.ids()[0] = "changed";
+        original.clear();
+        input.forEachAmount("amounts", read -> read.ids()[0] = "changed during iteration");
+        assertEquals(fingerprint, input.fingerprint("amounts", null));
+        Row frozen = input.readAmounts("amounts").getFirst();
+        assertEquals("P1", frozen.coord().member(0));
+        assertEquals("original", frozen.firstId());
     }
 
     @Test

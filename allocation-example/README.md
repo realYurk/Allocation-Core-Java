@@ -5,7 +5,9 @@ allocation over a rule file and two CSVs, served over HTTP, with no configuratio
 paths.
 
 ```bash
-mvn -pl allocation-example spring-boot:run
+mvn -pl allocation-example -am package -DskipTests
+cd allocation-example
+java -jar target/allocation-example-1.0.0-SNAPSHOT.jar
 ```
 
 ```
@@ -116,10 +118,8 @@ Turn the startup demo off with `example.demo=false`; point the reference elsewhe
 ## Tests
 
 ```bash
-mvn -pl allocation-example test
+mvn -pl allocation-example -am test
 ```
 
-Four tests, on a real port: the demo run publishes with the sample totals, the frozen reference still
-matches, resubmitting the same idempotency key returns the same run instead of computing it twice, and the
-run appears in `/actuator/metrics` — which is the only way to prove the metrics auto-configuration found a
-registry in an application that never mentioned metrics.
+The HTTP tests check the published sample totals, the two-stage preview totals, the frozen reference,
+idempotent resubmission, and run metrics through `/actuator/metrics`.

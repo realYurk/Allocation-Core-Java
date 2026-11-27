@@ -1,15 +1,18 @@
 package io.allocation.kernel.service;
 
+import io.allocation.kernel.exec.AllocationInput;
+
 import java.util.List;
 
 /**
  * A preview request.
  *
  * @param ruleCode rule to execute
- * @param rows     amount rows, already scaled
+ * @param rows     amount rows, already scaled, with drivers loaded from the rule directory
  * @param explain  whether to include the per-coordinate decision trace
+ * @param input    optional host-supplied amounts and drivers, used with an empty {@code rows} list
  */
-public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean explain) {
+public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean explain, AllocationInput input) {
 
     /** Maximum rows a synchronous preview accepts, so a request cannot monopolise a thread. */
     public static final int MAX_ROWS = 100_000;
@@ -19,6 +22,13 @@ public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean expl
             throw new IllegalArgumentException("ruleCode is required");
         }
         rows = List.copyOf(rows);
+        if (input != null && !rows.isEmpty()) {
+            throw new IllegalArgumentException("preview accepts either rows or a custom input");
+        }
+    }
+
+    public PreviewCommand(String ruleCode, List<AmountRow> rows, boolean explain) {
+        this(ruleCode, rows, explain, null);
     }
 
     public static Builder builder() {
@@ -30,6 +40,7 @@ public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean expl
         private String ruleCode;
         private List<AmountRow> rows = List.of();
         private boolean explain;
+        private AllocationInput input;
 
         public Builder ruleCode(String value) {
             this.ruleCode = value;
@@ -46,8 +57,14 @@ public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean expl
             return this;
         }
 
+        /** Uses the host input for all amount and driver datasets declared by the rule. */
+        public Builder input(AllocationInput value) {
+            this.input = value;
+            return this;
+        }
+
         public PreviewCommand build() {
-            return new PreviewCommand(ruleCode, rows, explain);
+            return new PreviewCommand(ruleCode, rows, explain, input);
         }
     }
 }

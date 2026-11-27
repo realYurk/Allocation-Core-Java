@@ -46,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * The default service implementation: one rule, one input, one evidence chain.
@@ -127,11 +128,12 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         RuleResolver.RuleDocument rule = rules.require(command.ruleCode());
         AllocationSpec spec = SpecCodec.parse(rule.json());
         Plan plan = Planner.compile(spec);
-        String dataset = singleAmountDataset(spec);
+        AllocationInput input = command.input() == null
+                ? previewInput(rule, spec, singleAmountDataset(spec), command.rows())
+                : new BoundedPreviewInput(command.input());
 
-        MemorySink sink = MemorySink.full();
-        Executor.execute(plan, rule.sha256(), previewInput(rule, spec, dataset, command.rows()), sink,
-                new Executor.Options(1, false));
+        MemorySink sink = command.explain() ? MemorySink.full() : MemorySink.resultsOnly();
+        RunSummary summary = Executor.execute(plan, rule.sha256(), input, sink, new Executor.Options(1, false));
 
         Map<String, Decision> decisions = command.explain()
                 ? decisions(spec, sink.ledger()) : Map.of();
@@ -143,14 +145,8 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                             decision.line().driverWeight(), decision.line().driverDenominator(),
                             decision.rank(), decision.gotResidual())));
         }
-        long input = 0L;
-        long output = 0L;
-        for (RunSink.ReconciliationLine line : sink.reconciliation()) {
-            input += line.inputAmount();
-            output += line.outputAmount();
-        }
-        return new Preview(lines, new Preview.Conservation(new Money(input, spec.precision()),
-                new Money(output, spec.precision()), input == output), sink.warnings());
+        return new Preview(lines, new Preview.Conservation(new Money(summary.inputAmount(), spec.precision()),
+                new Money(summary.outputAmount(), spec.precision()), summary.passed()), sink.warnings());
     }
 
     @Override
@@ -594,6 +590,54 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         @Override
         public String fingerprint(String name, String weightField) {
             return delegate.fingerprint(name, weightField);
+        }
+    }
+
+    /** Applies the preview amount limit across all source datasets without materialising them. */
+    private static final class BoundedPreviewInput implements AllocationInput {
+        private final AllocationInput delegate;
+        private int amountRows;
+
+        private BoundedPreviewInput(AllocationInput delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public List<Row> readAmounts(String dataset) {
+            List<Row> rows = new ArrayList<>();
+            forEachAmount(dataset, rows::add);
+            return rows;
+        }
+
+        @Override
+        public void forEachAmount(String dataset, Consumer<Row> consumer) {
+            delegate.forEachAmount(dataset, row -> {
+                if (++amountRows > PreviewCommand.MAX_ROWS) {
+                    throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
+                            "preview accepts at most " + PreviewCommand.MAX_ROWS + " amount rows");
+                }
+                consumer.accept(row);
+            });
+        }
+
+        @Override
+        public List<DriverRow> readDrivers(String dataset, String weightField) {
+            return delegate.readDrivers(dataset, weightField);
+        }
+
+        @Override
+        public void forEachDriver(String dataset, String weightField, Consumer<DriverRow> consumer) {
+            delegate.forEachDriver(dataset, weightField, consumer);
+        }
+
+        @Override
+        public String label(String dataset, String weightField) {
+            return delegate.label(dataset, weightField);
+        }
+
+        @Override
+        public String fingerprint(String dataset, String weightField) {
+            return delegate.fingerprint(dataset, weightField);
         }
     }
 

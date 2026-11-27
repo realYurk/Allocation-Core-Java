@@ -2,6 +2,7 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.spec.SpecCodec;
 
 import java.nio.file.Path;
 import java.util.Optional;
@@ -23,6 +24,11 @@ public interface RuleResolver {
      * @param baseDirectory where relative dataset paths resolve
      */
     record RuleDocument(String code, String json, String sha256, Path baseDirectory) {
+        /** Creates a snapshot from JSON supplied by a host, with a digest of the exact text. */
+        public static RuleDocument fromJson(String code, String json, Path baseDirectory) {
+            return new RuleDocument(code, json, SpecCodec.sha256Hex(json), baseDirectory);
+        }
+
         public RuleDocument {
             if (baseDirectory == null) {
                 baseDirectory = Path.of(".").toAbsolutePath();

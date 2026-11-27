@@ -131,6 +131,57 @@ allocation.submit(RunCommand.builder()
 `AmountSource.Custom` 只在 Java 侧可用：HTTP 调用方拿不到 JVM 对象，所以 `POST /allocation/runs` 仍然只接受
 `csv` 与 `memory`（§2.2）。这是有意的边界，不是遗漏。
 
+### 1.3 直接使用业务系统提供的规则、金额和权重
+
+以下 Java 代码把同一份业务数据用于试算和正式提交。`ruleJson` 是遵循 `allocation-ir/2.0` 的规则文本，
+可来自配置文件、数据库或配置中心。示例数据集名和权重字段应与规则一致。
+
+```java
+import io.allocation.kernel.exec.InMemoryInput;
+import io.allocation.kernel.service.*;
+import io.allocation.kernel.spec.SpecCodec;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+class AllocationIntegration {
+    static RunResult run(String ruleJson, List<Map<String, String>> costs,
+                         List<Map<String, String>> weights, String batchKey) {
+        var rule = RuleResolver.RuleDocument.fromJson("overhead", ruleJson, Path.of("."));
+        RuleResolver resolver = code -> rule.code().equals(code) ? Optional.of(rule) : Optional.empty();
+        var data = InMemoryInput.builder(SpecCodec.parse(rule.json()))
+                .amounts("amounts", costs)
+                .drivers("drivers", "weight", weights)
+                .build();
+
+        try (var allocation = new DefaultAllocationTemplate(new InMemoryRunRepository(), resolver,
+                Path.of("allocation-work"))) {
+            var preview = allocation.preview(PreviewCommand.builder()
+                    .ruleCode("overhead").input(data).explain(true).build());
+            System.out.println(preview.conservation());
+
+            var submitted = allocation.submit(RunCommand.builder().ruleCode("overhead")
+                    .source(new AmountSource.Custom(data)).idempotencyKey(batchKey).build());
+            allocation.await(submitted.runId(), Duration.ofSeconds(30));
+            return allocation.result(submitted.runId(), 1, 100);
+        }
+    }
+}
+```
+
+`costs` 的每行使用规则声明的维度名，加 `amount` 金额字段和可选的 `row_id`。
+`weights` 的每行使用目标维度名和 `weight` 字段。金额和权重都传十进制字符串。
+可重复注册不同的金额数据集，以及同一驱动数据集下的不同权重字段。
+`InMemoryInput` 保存注册时的内容并生成指纹，因此在同一仓储内，复用幂等键提交相同数据会返回原运行，
+复用幂等键提交有变化的数据会返回 `ALLOC_005`。宿主应用可复用同一个 `AllocationTemplate` 和运行仓储来处理后续请求。
+
+在 Spring Boot 中，把 `RuleResolver` 声明为 Bean，直接注入 `AllocationTemplate`。
+数据量较大时以游标实现 `AllocationInput`。`.input(...)` 试算可读取多个金额数据集，
+所有数据集合计最多 100,000 条原始金额行。按目标数量选择小批次试算，完整批次通过异步 `submit` 处理。
+已有 Java `.rows(...)` 和 REST 试算继续使用规则中配置的驱动 CSV。
+
 ---
 
 ## 2. REST 契约
@@ -476,8 +527,7 @@ SPI 原则：**默认实现必须能在空配置下工作**；宿主替换不应
 
 ## 7. 接入若依的 30 分钟清单
 
-> 想先看它长什么样：`mvn -pl allocation-example spring-boot:run`。那个工程是一个包名不覆盖本组件的宿主应用，
-> 空配置启动、两阶段规则、启动即打印总额与决策链，并对一份冻结结果做对账（`allocation-example/README.md`）。
+> [示例应用](../allocation-example/README.md)展示了 Spring 自动装配、两阶段规则、总额和决策链，以及冻结结果对账。
 
 1. `mvn install` 组件（或用企业私服坐标）
 2. 在业务模块 `pom.xml` 加入 `allocation-spring`（自带 `spring-boot-starter-web` 传递依赖；只要引擎不要

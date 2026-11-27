@@ -3,28 +3,36 @@ package io.allocation.kernel.exec;
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
 
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.security.DigestOutputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Datasets supplied from memory.
  *
- * <p>This is the path a web request takes: rows have already been decoded by the caller, so there is no
- * file, no header validation and no ordinal-based identifier. Everything downstream is identical to the
- * file path, which is the point — a preview and a batch run cannot diverge because they share the
- * executor.
+ * <p>Each dataset is snapshotted with a content digest so the same input can be used for a preview and
+ * an idempotent submission. Dataset names and driver weight fields are the names in the rule.
  */
 public final class InMemoryInput implements AllocationInput {
 
-    private final Map<String, List<Row>> amounts;
-    private final Map<String, List<DriverRow>> drivers;
+    private final Map<String, Dataset<Row>> amounts;
+    private final Map<DriverKey, Dataset<DriverRow>> drivers;
 
-    private InMemoryInput(Map<String, List<Row>> amounts, Map<String, List<DriverRow>> drivers) {
+    private InMemoryInput(Map<String, Dataset<Row>> amounts, Map<DriverKey, Dataset<DriverRow>> drivers) {
         this.amounts = amounts;
         this.drivers = drivers;
     }
@@ -36,38 +44,84 @@ public final class InMemoryInput implements AllocationInput {
 
     @Override
     public List<Row> readAmounts(String dataset) {
-        List<Row> rows = amounts.get(dataset);
-        if (rows == null) {
+        return amountDataset(dataset).rows().stream().map(row -> row.withIds(row.ids())).toList();
+    }
+
+    @Override
+    public void forEachAmount(String dataset, Consumer<Row> consumer) {
+        for (Row row : amountDataset(dataset).rows()) {
+            consumer.accept(row.withIds(row.ids()));
+        }
+    }
+
+    private Dataset<Row> amountDataset(String dataset) {
+        Dataset<Row> data = amounts.get(dataset);
+        if (data == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "unknown amount dataset " + dataset);
         }
-        return rows;
+        return data;
     }
 
     @Override
     public List<DriverRow> readDrivers(String dataset, String weightField) {
-        List<DriverRow> rows = drivers.get(key(dataset, weightField));
-        if (rows == null) {
+        Dataset<DriverRow> data = drivers.get(new DriverKey(dataset, weightField));
+        if (data == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID,
                     "unknown driver dataset " + dataset + " for weight " + weightField);
         }
-        return rows;
+        return data.rows();
     }
 
     @Override
     public String fingerprint(String dataset, String weightField) {
-        return null;
+        Dataset<?> data = weightField == null ? amounts.get(dataset) : drivers.get(new DriverKey(dataset, weightField));
+        return data == null ? null : data.sha256();
     }
 
-    private static String key(String dataset, String weightField) {
-        return dataset + '\u0000' + weightField;
+    private record DriverKey(String dataset, String weightField) {
+    }
+
+    private record Dataset<T>(List<T> rows, String sha256) {
+        private static <T> Dataset<T> snapshot(List<T> rows, RowEncoder<T> encoder) {
+            var digest = Digests.sha256();
+            try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+                out.writeInt(rows.size());
+                for (T row : rows) {
+                    encoder.write(out, row);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return new Dataset<>(List.copyOf(rows), HexFormat.of().formatHex(digest.digest()));
+        }
+    }
+
+    @FunctionalInterface
+    private interface RowEncoder<T> {
+        void write(DataOutputStream out, T row) throws IOException;
+    }
+
+    private static void writeCoordinate(DataOutputStream out, Coord coord) throws IOException {
+        out.writeInt(coord.size());
+        for (int i = 0; i < coord.size(); i++) {
+            writeText(out, coord.member(i));
+        }
+    }
+
+    // The canonical grouping key intentionally collapses absent and empty members. The digest must distinguish them.
+    private static void writeText(DataOutputStream out, String text) throws IOException {
+        out.writeInt(text == null ? -1 : text.length());
+        if (text != null) {
+            out.writeChars(text);
+        }
     }
 
     /** Fluent construction helper. */
     public static final class Builder {
 
         private final AllocationSpec spec;
-        private final Map<String, List<Row>> amounts = new LinkedHashMap<>();
-        private final Map<String, List<DriverRow>> drivers = new HashMap<>();
+        private final Map<String, Dataset<Row>> amounts = new LinkedHashMap<>();
+        private final Map<DriverKey, Dataset<DriverRow>> drivers = new HashMap<>();
         private int autoId;
 
         private Builder(AllocationSpec spec) {
@@ -76,27 +130,41 @@ public final class InMemoryInput implements AllocationInput {
 
         /** Registers an amount dataset. Rows without an identifier receive a stable ordinal one. */
         public Builder amounts(String dataset, List<Map<String, String>> rows) {
-            List<Row> built = new java.util.ArrayList<>(rows.size());
-            for (Map<String, String> row : rows) {
-                built.add(row(row, null));
+            List<Row> built = new ArrayList<>(rows.size());
+            for (Map<String, String> values : rows) {
+                built.add(row(values, null));
             }
-            amounts.put(dataset, built);
-            return this;
+            return putAmounts(dataset, built);
         }
 
-        /** Registers an amount dataset from already-built rows. */
-        public Builder amounts(String dataset, java.util.function.Supplier<List<Row>> rows) {
-            amounts.put(dataset, rows.get());
+        /** Reads the supplier once and snapshots the amount rows and their lineage identifiers. */
+        public Builder amounts(String dataset, Supplier<List<Row>> rows) {
+            List<Row> snapshot = new ArrayList<>();
+            for (Row row : rows.get()) {
+                snapshot.add(new Row(new Coord(row.coord().members()), row.amount(), row.ids()));
+            }
+            return putAmounts(dataset, snapshot);
+        }
+
+        private Builder putAmounts(String dataset, List<Row> rows) {
+            amounts.put(dataset, Dataset.snapshot(rows, (out, row) -> {
+                writeCoordinate(out, row.coord());
+                out.writeLong(row.amount());
+                writeText(out, row.firstId());
+            }));
             return this;
         }
 
         /** Registers a driver dataset. */
         public Builder drivers(String dataset, String weightField, List<Map<String, String>> rows) {
-            List<DriverRow> built = new java.util.ArrayList<>(rows.size());
-            for (Map<String, String> row : rows) {
-                built.add(driverRow(row, weightField));
+            List<DriverRow> built = new ArrayList<>(rows.size());
+            for (Map<String, String> values : rows) {
+                built.add(driverRow(values, weightField));
             }
-            drivers.put(key(dataset, weightField), built);
+            drivers.put(new DriverKey(dataset, weightField), Dataset.snapshot(built, (out, row) -> {
+                writeCoordinate(out, row.coord());
+                out.writeLong(row.weight());
+            }));
             return this;
         }
 

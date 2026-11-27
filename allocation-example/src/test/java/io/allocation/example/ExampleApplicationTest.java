@@ -80,6 +80,21 @@ class ExampleApplicationTest {
     }
 
     @Test
+    void previewCountsTheTwoPassesOnce() {
+        ResponseEntity<Map> response = rest.postForEntity("/allocation/preview", Map.of(
+                "ruleCode", "cost-allocation",
+                "rows", List.of(Map.of(
+                        "coord", Map.of("period", "2026-01", "plant", "P1", "dept", "TOTAL", "account", "OVERHEAD"),
+                        "amount", "120000.00"))), Map.class);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        Map<String, Object> body = data(response);
+        assertEquals(9, ((List<?>) body.get("lines")).size());
+        assertEquals(Map.of("input", "120000.00", "output", "120000.00", "balanced", true),
+                body.get("conservation"));
+    }
+
+    @Test
     void theShippedReferenceStillMatches() {
         ResponseEntity<Map> reconciled = rest.postForEntity("/allocation/runs/{id}/reconcile",
                 Map.of("reference", Map.of("type", "csv",

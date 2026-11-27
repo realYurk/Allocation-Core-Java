@@ -9,6 +9,29 @@ This is a from-scratch Java 21 implementation of the allocation semantics define
 algorithm correct on 1,000,000 business coordinates; that implementation is used exactly once, to
 freeze a golden corpus, and then leaves the project.
 
+## 快速接入
+
+在仓库根目录执行以下命令。内核 JAR 同时可以作为 Maven 依赖和命令行工具使用。
+
+```bash
+mvn -pl allocation-kernel -am package -DskipTests
+java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar validate allocation-example/data/rules/cost-allocation.json
+java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allocation-example/data/rules/cost-allocation.json target/allocation-demo
+```
+
+样例按人数把成本分到部门，再按权重分到科目。运行会输出 36 条明细及对应的对账和血缘文件，
+`run_summary.json` 中的输入和输出总额均为 `410000.00`。再次运行时使用新的输出目录。
+
+| 场景 | 接入方式 |
+|---|---|
+| Java 批任务或现有应用 | 添加 `io.allocation:allocation-kernel:1.0.0-SNAPSHOT`，使用 `AllocationTemplate`，可接 CSV、内存数据或业务游标。 |
+| Spring Boot 应用 | 添加 `io.allocation:allocation-spring:1.0.0-SNAPSHOT`，注入 `AllocationTemplate`，通过配置目录或 `RuleResolver` 提供规则。 |
+| 从旧系统迁移 | 用相同业务坐标跑一批数据，调用 `reconcile` 对比旧系统金额，调用 `explain` 追溯差异的来源与尾差。 |
+
+在本机接入其他 Maven 工程前，执行 `mvn -pl allocation-spring -am install -DskipTests` 安装上述 SNAPSHOT。
+按业务 JSON 配置维度、分组、层级与筛选、目标、驱动权重和阶段路由。
+参见[两阶段规则](allocation-example/data/rules/cost-allocation.json)和[Java 及 Spring 接入指南](docs/API.md#1-java-侧入口推荐用法)。
+
 ---
 
 ## Why this exists
@@ -66,16 +89,16 @@ Either alone would be self-verification; together they are evidence. See [`docs/
 mvn verify
 ```
 
-That is the whole gate: 402 kernel tests, 129 golden-corpus tests, 52 starter tests and 4 example tests,
-including three that boot a real application on a random port and call the REST contract over HTTP. Update a
-number in `docs/` only after this passes. Eight more kernel tests are opt-in and exercise the shipped MySQL
-schema against a real server (`mvn -pl allocation-kernel test -Dtest=JdbcMySqlTest -Dmysql.url=...`); CI has
-no MySQL, so they are skipped there and run where a server is at hand.
+The verification gate runs the kernel, golden corpus, starter and example suites, including REST calls to a real
+application on a random port. The MySQL suite is opt-in and exercises the shipped schema against a real server
+(`mvn -pl allocation-kernel test -Dtest=JdbcMySqlTest -Dmysql.url=...`).
 
 Want to see it work before reading anything?
 
 ```bash
-mvn -pl allocation-example spring-boot:run
+mvn -pl allocation-example -am package -DskipTests
+cd allocation-example
+java -jar target/allocation-example-1.0.0-SNAPSHOT.jar
 ```
 
 ```bash
