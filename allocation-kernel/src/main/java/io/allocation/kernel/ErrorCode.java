@@ -50,7 +50,7 @@ public enum ErrorCode {
     ABANDONED("ALLOC_012"),
 
     /**
-     * An idempotency key was used with a custom input that cannot say what data it read.
+     * An idempotency key was used without an available fingerprint for required input data.
      *
      * <p>Refusing is the only honest answer: the key promises "same key, same data", and an input without
      * a fingerprint cannot keep that promise, so the alternative is returning a previous run's numbers for
@@ -81,7 +81,10 @@ public enum ErrorCode {
      * <p>{@code 500}, not {@code 400}: the caller's request is fine, the server's control document is
      * not, and retrying with a different body will not help.
      */
-    RULE_DIGEST_MISMATCH("ALLOC_015");
+    RULE_DIGEST_MISMATCH("ALLOC_015"),
+
+    /** A CSV input could not be verified against the fingerprint captured for its run. */
+    INPUT_CHANGED("ALLOC_016");
 
     private final String code;
 

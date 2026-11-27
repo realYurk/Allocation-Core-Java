@@ -147,7 +147,7 @@ public final class ApiMapper {
         return new Api.StatusResponse(view.runId(), view.status().name(),
                 new Api.ProgressResponse(progress.stageId(), progress.pools(), progress.totalPools(),
                         progress.rows()),
-                instant(view.startedAtEpochMs()), view.elapsedMs());
+                instant(view.startedAtEpochMs()), view.elapsedMs(), view.failureCode());
     }
 
     public static Api.ResultResponse result(RunResult result) {

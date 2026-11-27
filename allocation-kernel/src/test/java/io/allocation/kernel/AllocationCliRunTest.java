@@ -1,5 +1,8 @@
 package io.allocation.kernel;
 
+import io.allocation.kernel.io.Digests;
+import io.allocation.kernel.json.Json;
+import io.allocation.kernel.json.JsonValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -107,6 +110,13 @@ class AllocationCliRunTest {
             assertArrayEquals(Files.readAllBytes(inMemory.resolve(artefact)),
                     Files.readAllBytes(spilled.resolve(artefact)),
                     artefact + " must not depend on the spill budget");
+        }
+
+        var summary = (JsonValue.Obj) Json.parse(Files.readString(inMemory.resolve("run_summary.json")));
+        var hashes = (JsonValue.Obj) summary.get("data_sha256");
+        for (String name : List.of("amounts.csv", "drivers.csv")) {
+            Path input = rule.getParent().resolve(name);
+            assertEquals(new JsonValue.Str(Digests.sha256Hex(input)), hashes.get(input.toString()));
         }
     }
 

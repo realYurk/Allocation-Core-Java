@@ -39,7 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -153,16 +153,13 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     public SubmitResult submit(RunCommand command) {
         RuleResolver.RuleDocument rule = rules.require(command.ruleCode());
         AllocationSpec spec = SpecCodec.parse(rule.json());
-        Planner.compile(spec);
+        Plan plan = Planner.compile(spec);
 
-        // Built once: the digest needs the datasets' contents, and the run needs the same input. Doing
-        // this per submission also means a file that changes between the digest and the run is not a
-        // possibility, because there is only the one read of each dataset.
+        // Share the input with the worker so CSV reads can verify the bytes against the submission's digest.
         AllocationInput input = inputFor(rule, spec, command.source());
-        String requestDigest = requestDigest(rule, spec, command.source(), input);
+        String requestDigest = requestDigest(rule, plan, command, input);
         String key = command.idempotencyKey();
         if (key != null) {
-            requireFingerprints(spec, command.source(), input, key);
             Optional<RunRepository.RunRecord> existing = repository.findByIdempotencyKey(key);
             if (existing.isPresent()) {
                 RunRepository.RunRecord record = existing.get();
@@ -207,7 +204,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 System.currentTimeMillis()));
         workers.execute(() -> {
             try {
-                executeRun(pending, rule, spec, command, input, progress);
+                executeRun(pending, rule, plan, command, input, progress);
             } finally {
                 cancellations.remove(pending.runId());
                 liveProgress.remove(pending.runId());
@@ -232,7 +229,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         long elapsed = (record.finishedAtEpochMs() == null ? System.currentTimeMillis()
                 : record.finishedAtEpochMs()) - record.startedAtEpochMs();
         return new RunView(runId, record.status(), progressOf(record), record.startedAtEpochMs(),
-                Math.max(0L, elapsed));
+                Math.max(0L, elapsed), record.status() == RunRepository.Status.FAILED ? record.failureCode() : null);
     }
 
     /**
@@ -382,14 +379,13 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     // ---------------------------------------------------------------- execution
 
     private void executeRun(RunRepository.RunRecord pending, RuleResolver.RuleDocument rule,
-                            AllocationSpec spec, RunCommand command, AllocationInput data,
+                            Plan plan, RunCommand command, AllocationInput data,
                             AtomicReference<RunView.Progress> progress) {
         repository.update(pending.withStatus(RunRepository.Status.RUNNING));
         notify(new AllocationListener.Started(pending.runId(), System.currentTimeMillis()));
         AtomicBoolean cancelled = cancellations.get(pending.runId());
         RunRepository.EvidenceWriter writer = repository.openEvidence(pending.runId());
         try {
-            Plan plan = Planner.compile(spec);
             RepositorySink sink = new RepositorySink(writer, command.options().retainResultLines());
             RunSummary summary = Executor.execute(plan, rule.sha256(), data, sink,
                     new Executor.Options(command.options().workers(),
@@ -496,58 +492,6 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         return previewInput(rule, spec, singleAmountDataset(spec), memory.rows());
     }
 
-    /**
-     * Refuses an idempotency key on an input that cannot say what it read.
-     *
-     * <p>Only custom inputs are checked, and only when a key is present: the two built-in sources always
-     * have something to hash (a file, or the caller's rows), so this cannot change their behaviour. The
-     * alternative — recording {@code absent} and answering the retry anyway — is the defect D-016 was
-     * written about, one layer out: a submission whose identity was never established, reported as a
-     * replay of a run that read different data.
-     *
-     * <p>A name is collected per dataset rather than throwing on the first miss, because a host debugging
-     * this wants the whole list in one response.
-     */
-    private static void requireFingerprints(AllocationSpec spec, AmountSource source, AllocationInput input,
-                                            String key) {
-        if (!(source instanceof AmountSource.Custom)) {
-            return;
-        }
-        List<String> missing = new ArrayList<>();
-        for (String dataset : spec.amountDatasets().keySet()) {
-            if (input.fingerprint(dataset, null) == null) {
-                missing.add(dataset);
-            }
-        }
-        for (String[] reference : driverReferences(spec)) {
-            if (input.fingerprint(reference[0], reference[1]) == null) {
-                missing.add(reference[0] + "." + reference[1]);
-            }
-        }
-        if (!missing.isEmpty()) {
-            throw new AllocationException(ErrorCode.IDEMPOTENCY_UNVERIFIABLE,
-                    "idempotency key " + key + " needs a fingerprint for every dataset this rule reads; "
-                            + "the custom input returned none for " + String.join(", ", missing),
-                    null, null, null, null);
-        }
-    }
-
-    /** Every {@code (dataset, weightField)} pair the rule's allocations read, deduplicated and sorted. */
-    private static List<String[]> driverReferences(AllocationSpec spec) {
-        TreeSet<String> references = new TreeSet<>();
-        for (StageSpec stage : spec.stages()) {
-            for (AllocationRule allocation : stage.allocations()) {
-                references.add(allocation.driverDataset() + '\u0000' + allocation.weightField());
-            }
-        }
-        List<String[]> out = new ArrayList<>(references.size());
-        for (String reference : references) {
-            int split = reference.indexOf('\u0000');
-            out.add(new String[]{reference.substring(0, split), reference.substring(split + 1)});
-        }
-        return out;
-    }
-
     private static AllocationInput previewInput(RuleResolver.RuleDocument rule, AllocationSpec spec,
                                                 String dataset, List<AmountRow> rows) {
         List<Row> built = new ArrayList<>(rows.size());
@@ -589,7 +533,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
         @Override
         public String fingerprint(String name, String weightField) {
-            return delegate.fingerprint(name, weightField);
+            return weightField == null && dataset.equals(name) ? null : delegate.fingerprint(name, weightField);
         }
     }
 
@@ -815,16 +759,17 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
      * same digest, so resubmitting with the same idempotency key returned the previous run's answer for
      * different numbers. Idempotency is a promise about the request, and a request is its data.
      *
-     * <p>Amount rows supplied in memory displace their dataset, so their values are hashed instead of the
-     * file's. Driver datasets always come from files, even for a preview, because a preview asks "what
-     * would this rule do with these amounts" rather than "with made-up weights".
+     * <p>The existing encoding includes all declared datasets and allocation references. Fingerprints
+     * are mandatory for keyed requests only where the plan actually reads the dataset.
      */
-    private String requestDigest(RuleResolver.RuleDocument rule, AllocationSpec spec, AmountSource source,
-                                 AllocationInput input) {
+    private static String requestDigest(RuleResolver.RuleDocument rule, Plan plan, RunCommand command,
+                                        AllocationInput input) {
         StringBuilder sb = new StringBuilder(256);
         sb.append("rule:").append(rule.sha256());
+        List<String> missing = new ArrayList<>();
 
-        AmountSource.InMemory memory = source instanceof AmountSource.InMemory inMemory ? inMemory : null;
+        AllocationSpec spec = plan.spec();
+        AmountSource.InMemory memory = command.source() instanceof AmountSource.InMemory inMemory ? inMemory : null;
         List<String> amountNames = new ArrayList<>(spec.amountDatasets().keySet());
         Collections.sort(amountNames);
         for (String dataset : amountNames) {
@@ -833,22 +778,37 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 // The single amount dataset is the one being replaced by the caller's rows.
                 sb.append(rowsDigest(memory.rows()));
             } else {
-                sb.append(Objects.toString(input.fingerprint(dataset, null), "absent"));
+                String fingerprint = input.fingerprint(dataset, null);
+                sb.append(Objects.toString(fingerprint, "absent"));
+                if (fingerprint == null && plan.outgoing().containsKey(dataset)) {
+                    missing.add(dataset);
+                }
             }
         }
 
-        TreeSet<String> references = new TreeSet<>();
+        Map<String, Boolean> references = new TreeMap<>();
         for (StageSpec stage : spec.stages()) {
             for (AllocationRule allocation : stage.allocations()) {
-                references.add(allocation.driverDataset() + '\u0000' + allocation.weightField());
+                references.merge(allocation.driverDataset() + '\u0000' + allocation.weightField(),
+                        stage.allocates() && allocation.isEnabled(), Boolean::logicalOr);
             }
         }
-        for (String reference : references) {
+        for (var entry : references.entrySet()) {
+            String reference = entry.getKey();
             int split = reference.indexOf('\u0000');
             String dataset = reference.substring(0, split);
             String field = reference.substring(split + 1);
+            String fingerprint = input.fingerprint(dataset, field);
             sb.append("\ndrivers:").append(dataset).append('.').append(field).append('=')
-                    .append(Objects.toString(input.fingerprint(dataset, field), "absent"));
+                    .append(Objects.toString(fingerprint, "absent"));
+            if (fingerprint == null && entry.getValue()) {
+                missing.add(dataset + "." + field);
+            }
+        }
+        if (command.idempotencyKey() != null && !missing.isEmpty()) {
+            throw new AllocationException(ErrorCode.IDEMPOTENCY_UNVERIFIABLE,
+                    "idempotency key " + command.idempotencyKey() + " needs a fingerprint for "
+                            + String.join(", ", missing));
         }
         return SpecCodec.sha256Hex(sb.toString());
     }

@@ -13,8 +13,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -325,6 +328,45 @@ class DefaultAllocationTemplateTest {
         assertEquals(first.runId(), second.runId());
         assertTrue(second.idempotentReplay());
         assertEquals(RunRepository.Status.PUBLISHED, second.status());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"amounts.csv, 100.00, 300.00", "drivers.csv, 'A2,1', 'A2,3'"})
+    void csvReplacedAfterSubmissionCannotPublish(String filename, String before, String after) {
+        Path csv = directory.resolve(filename);
+        AllocationListener replaceCsv = event -> {
+            if (event instanceof AllocationListener.Submitted submitted && !submitted.idempotentReplay()) {
+                try {
+                    Files.writeString(csv, Files.readString(csv).replace(before, after));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        };
+        try (var changing = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory),
+                directory.resolve("work"), 16, replaceCsv)) {
+            var submitted = changing.submit(RunCommand.builder().ruleCode("rule")
+                    .source(new AmountSource.Csv(directory)).idempotencyKey("mutable-file").build());
+
+            RunRepository.RunRecord failed = waitForTerminal(submitted.runId());
+            assertEquals(RunRepository.Status.FAILED, failed.status());
+            assertEquals("ALLOC_016", failed.failureCode());
+            assertTrue(failed.failureMessage().contains(filename));
+            assertTrue(repository.pools(submitted.runId()).isEmpty());
+            assertTrue(repository.lines(submitted.runId()).isEmpty());
+            assertEquals(0, repository.resultCount(submitted.runId()));
+        }
+    }
+
+    @Test
+    void keyedSubmissionRejectsUnreadableCsvBeforeCreatingARun() throws IOException {
+        Files.delete(directory.resolve("drivers.csv"));
+
+        AllocationException failure = assertThrows(AllocationException.class, () -> template.submit(
+                RunCommand.builder().ruleCode("rule").source(new AmountSource.Csv(directory))
+                        .idempotencyKey("missing-file").build()));
+        assertEquals(ErrorCode.IDEMPOTENCY_UNVERIFIABLE, failure.code());
+        assertTrue(repository.findByIdempotencyKey("missing-file").isEmpty());
     }
 
     @Test

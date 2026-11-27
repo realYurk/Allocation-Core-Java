@@ -5,9 +5,15 @@ package io.allocation.kernel.service;
  *
  * @param startedAtEpochMs wall clock at submission
  * @param elapsedMs        time since submission
+ * @param failureCode      persisted failure code, when available for a failed run
  */
 public record RunView(String runId, RunRepository.Status status, Progress progress,
-                      long startedAtEpochMs, long elapsedMs) {
+                      long startedAtEpochMs, long elapsedMs, String failureCode) {
+
+    public RunView(String runId, RunRepository.Status status, Progress progress, long startedAtEpochMs,
+                   long elapsedMs) {
+        this(runId, status, progress, startedAtEpochMs, elapsedMs, null);
+    }
 
     /**
      * Coarse progress, scoped to one stage.

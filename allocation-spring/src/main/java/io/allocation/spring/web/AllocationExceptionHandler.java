@@ -92,7 +92,8 @@ public class AllocationExceptionHandler {
             case RULE_INVALID, AMOUNT_OUT_OF_RANGE -> HttpStatus.BAD_REQUEST;
             case CONSERVATION_FAILED, NO_ELIGIBLE_DRIVERS, IDEMPOTENCY_UNVERIFIABLE ->
                     HttpStatus.UNPROCESSABLE_ENTITY;
-            case IDEMPOTENCY_CONFLICT, RESULT_NOT_PUBLISHED, CANCELLED, ABANDONED -> HttpStatus.CONFLICT;
+            case IDEMPOTENCY_CONFLICT, RESULT_NOT_PUBLISHED, CANCELLED, ABANDONED, INPUT_CHANGED ->
+                    HttpStatus.CONFLICT;
             case REQUEST_TOO_LARGE -> HttpStatus.PAYLOAD_TOO_LARGE;
             case TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;

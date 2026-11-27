@@ -3,6 +3,7 @@ package io.allocation.kernel.exec;
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
@@ -11,8 +12,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +35,8 @@ public final class CsvInput implements AllocationInput {
     private final AllocationSpec spec;
     private final Map<String, Path> amountPaths = new LinkedHashMap<>();
     private final Map<String, Path> driverPaths = new LinkedHashMap<>();
-    private final Map<String, String> fingerprints = new HashMap<>();
+    /** A null value records a failed attempt to fingerprint a known path. */
+    private final Map<Path, String> fingerprints = new HashMap<>();
 
     private CsvInput(Path baseDir, AllocationSpec spec) {
         this.baseDir = baseDir;
@@ -70,7 +74,7 @@ public final class CsvInput implements AllocationInput {
         // The streaming reader exists so that "read the amounts" does not mean "hold the file": it
         // splits records from a stream and delegates each one to the same parser the reference uses,
         // so the grammar is identical and the memory is one record.
-        try (StreamingCsvReader reader = new StreamingCsvReader(open(path))) {
+        readCsv(path, reader -> {
             List<String> header = reader.read();
             if (header == null) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, path + ": empty file");
@@ -92,14 +96,12 @@ public final class CsvInput implements AllocationInput {
             Integer idPosition = positions.get("row_id");
             readAmounts(path, reader, dimensions, precision, dimensionPositions, amountPosition, idPosition,
                     consumer);
-        } catch (IOException e) {
-            throw new AllocationException(ErrorCode.INTERNAL, "cannot read " + path, e);
-        }
+        });
     }
 
     private void readAmounts(Path path, StreamingCsvReader reader, List<String> dimensions, int precision,
                              int[] dimensionPositions, int amountPosition, Integer idPosition,
-                             Consumer<Row> consumer) throws IOException {
+                             Consumer<Row> consumer) {
         MemberDictionary dictionary = new MemberDictionary(dimensionPositions.length);
         List<String> record;
         int line = 1;
@@ -150,7 +152,7 @@ public final class CsvInput implements AllocationInput {
             throw new AllocationException(ErrorCode.RULE_INVALID, "unknown driver dataset " + dataset);
         }
         List<String> dimensions = spec.dimensions();
-        try (StreamingCsvReader reader = new StreamingCsvReader(open(path))) {
+        readCsv(path, reader -> {
             List<String> header = reader.read();
             if (header == null) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, path + ": empty file");
@@ -175,14 +177,11 @@ public final class CsvInput implements AllocationInput {
                         path + " has no matching dimensions");
             }
             readDrivers(path, reader, dimensions, weightPosition, dimensionPositions, consumer);
-        } catch (IOException e) {
-            throw new AllocationException(ErrorCode.INTERNAL, "cannot read " + path, e);
-        }
+        });
     }
 
     private void readDrivers(Path path, StreamingCsvReader reader, List<String> dimensions,
-                             int weightPosition, int[] dimensionPositions, Consumer<DriverRow> consumer)
-            throws IOException {
+                             int weightPosition, int[] dimensionPositions, Consumer<DriverRow> consumer) {
         MemberDictionary dictionary = new MemberDictionary(dimensionPositions.length);
         List<String> record;
         int line = 1;
@@ -222,30 +221,47 @@ public final class CsvInput implements AllocationInput {
 
     @Override
     public String fingerprint(String dataset, String weightField) {
-        String label = label(dataset, weightField);
-        String cached = fingerprints.get(label);
-        if (cached != null) {
-            return cached;
-        }
         Path path = weightField == null ? amountPaths.get(dataset) : driverPaths.get(dataset);
         if (path == null) {
             return null;
         }
+        if (fingerprints.containsKey(path)) {
+            return fingerprints.get(path);
+        }
         try {
-            // Streamed, not slurped: a dataset fingerprint must not cost the size of the dataset.
-            String hash = io.allocation.kernel.io.Digests.sha256Hex(path);
-            fingerprints.put(label, hash);
+            String hash = Digests.sha256Hex(path);
+            fingerprints.put(path, hash);
             return hash;
         } catch (IOException e) {
+            fingerprints.put(path, null);
             return null;
         }
     }
 
-    private static InputStream open(Path path) {
+    /** Hash the same byte stream the parser consumes, including its original line endings. */
+    private void readCsv(Path path, Consumer<StreamingCsvReader> read) {
+        String expected = fingerprints.get(path);
+        if (expected == null && fingerprints.containsKey(path)) {
+            throw new AllocationException(ErrorCode.INPUT_CHANGED, "CSV fingerprint was unavailable for " + path);
+        }
+
+        var digest = Digests.sha256();
+        try (var reader = new StreamingCsvReader(new DigestInputStream(open(path, expected), digest))) {
+            read.accept(reader);
+        }
+        String actual = HexFormat.of().formatHex(digest.digest());
+        if (expected != null && !expected.equals(actual)) {
+            throw new AllocationException(ErrorCode.INPUT_CHANGED, "CSV content changed for " + path);
+        }
+        fingerprints.put(path, actual);
+    }
+
+    private static InputStream open(Path path, String expected) {
         try {
             return Files.newInputStream(path);
         } catch (IOException e) {
-            throw new AllocationException(ErrorCode.INTERNAL, "cannot open " + path, e);
+            ErrorCode code = expected == null ? ErrorCode.INTERNAL : ErrorCode.INPUT_CHANGED;
+            throw new AllocationException(code, "cannot open " + path, e);
         }
     }
 

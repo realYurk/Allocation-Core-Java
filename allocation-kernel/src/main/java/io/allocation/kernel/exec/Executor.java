@@ -285,7 +285,6 @@ public final class Executor {
         }
         sources.sort(Utf8Order::compare);
         for (String source : sources) {
-            recordFingerprint(source, null);
             Router router = routers.get(source);
             // Row identifiers embed the ordinal of each row in its dataset, so the count is per source
             // and advances for every row read, including rows a routing share drops.
@@ -295,6 +294,7 @@ public final class Executor {
                 inputAmount = Overflow.addExact(inputAmount, row.amount());
                 routeRow(row.withIds(new String[]{RowIds.ofSource(source, row.firstId(), ordinal[0])}), router);
             });
+            recordFingerprint(source, null);
         }
     }
 

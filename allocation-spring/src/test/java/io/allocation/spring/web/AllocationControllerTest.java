@@ -117,6 +117,18 @@ class AllocationControllerTest {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    @Test
+    void statusReportsThePersistedFailureCode() throws Exception {
+        repository.insert(new RunRepository.RunRecord("failed", "rule", "sha", RULE, null, "req", 2,
+                RunRepository.Status.FAILED, 0L, 0L, 0, 0L, "ALLOC_016", "internal path to an input file", 0L, 1L));
+
+        mvc.perform(get("/allocation/runs/failed"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.failureCode").value("ALLOC_016"))
+                .andExpect(jsonPath("$.data.failureMessage").doesNotExist());
+    }
+
     // ---------------------------------------------------------------- preview
 
     @Test
@@ -367,7 +379,7 @@ class AllocationControllerTest {
         for (ErrorCode code : ErrorCode.values()) {
             assertTrue(AllocationExceptionHandler.statusOf(code).isError(), code + " is not an error status");
         }
-        assertEquals(15, ErrorCode.values().length, "docs/API.md §3 must list every code");
+        assertEquals(16, ErrorCode.values().length, "docs/API.md §3 must list every code");
     }
 
     // ---------------------------------------------------------------- helpers

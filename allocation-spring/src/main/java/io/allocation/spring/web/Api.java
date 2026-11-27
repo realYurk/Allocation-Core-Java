@@ -1,5 +1,7 @@
 package io.allocation.spring.web;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 import java.util.Map;
 
@@ -80,7 +82,11 @@ public final class Api {
 
     /** Poll one run. */
     public record StatusResponse(String runId, String status, ProgressResponse progress, String startedAt,
-                                 long elapsedMs) {
+                                 long elapsedMs, @JsonInclude(JsonInclude.Include.NON_NULL) String failureCode) {
+
+        public StatusResponse(String runId, String status, ProgressResponse progress, String startedAt, long elapsedMs) {
+            this(runId, status, progress, startedAt, elapsedMs, null);
+        }
     }
 
     /** One page of published results. */
