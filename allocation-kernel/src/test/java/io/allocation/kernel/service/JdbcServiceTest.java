@@ -150,6 +150,26 @@ class JdbcServiceTest {
     }
 
     @Test
+    void aKeyedMemoryRequestReplaysAfterReopeningTheService() {
+        var source = new AmountSource.InMemory(List.of(
+                new AmountRow(Map.of("plant", "P1", "account", "includes,=\nseparators"), Money.parse("100.00", 2))));
+        var command = new RunCommand("rule", source, "memory-after-restart", RunCommand.Options.defaults());
+        var first = template.submit(command);
+        var expected = template.await(first.runId(), Duration.ofSeconds(10)).conservation();
+        template.close();
+
+        var reopened = new JdbcRunRepository(database);
+        try (var restarted = new DefaultAllocationTemplate(reopened, new DirectoryRuleResolver(directory),
+                directory.resolve("work"))) {
+            var retry = new RunCommand("rule", source, command.idempotencyKey(), new RunCommand.Options(4, true, false, 1));
+            var replay = restarted.submit(retry);
+            assertTrue(replay.idempotentReplay());
+            assertEquals(first.runId(), replay.runId());
+            assertEquals(expected, restarted.result(replay.runId(), 1, 10).conservation());
+        }
+    }
+
+    @Test
     void sameKeyWithDifferentFileContentIsAConflictRatherThanASilentReuse() throws IOException {
         RunCommand command = RunCommand.builder().ruleCode("rule").source(new AmountSource.Csv(directory))
                 .idempotencyKey("k").build();

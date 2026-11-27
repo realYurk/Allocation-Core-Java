@@ -106,6 +106,23 @@ class CustomInputTest {
     }
 
     @Test
+    void oneOpaqueFingerprintCannotMasqueradeAsTheNextField() {
+        var repository = new InMemoryRunRepository();
+        try (var template = template(repository)) {
+            String boundary = "\ndrivers:drivers.weight=";
+            var first = template.submit(command(new HostInput("prefix" + boundary + "x", "y"), "opaque"));
+            template.await(first.runId(), Duration.ofSeconds(5));
+
+            var replay = template.submit(command(new HostInput("prefix" + boundary + "x", "y"), "opaque"));
+            assertTrue(replay.idempotentReplay());
+            assertEquals(first.runId(), replay.runId());
+            AllocationException conflict = assertThrows(AllocationException.class,
+                    () -> template.submit(command(new HostInput("prefix", "x" + boundary + "y"), "opaque")));
+            assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.code());
+        }
+    }
+
+    @Test
     void withoutAKeyTheSameInputRunsFine() {
         // A fingerprint is only needed when a promise is made. A batch job that submits once should not
         // have to hash a table to satisfy a key it never used.
@@ -156,12 +173,18 @@ class CustomInputTest {
      */
     private static final class HostInput implements AllocationInput {
 
-        private final String fingerprint;
+        private final String amountFingerprint;
+        private final String driverFingerprint;
         private int amountStreams;
         private int driverStreams;
 
         HostInput(String fingerprint) {
-            this.fingerprint = fingerprint;
+            this(fingerprint, fingerprint);
+        }
+
+        HostInput(String amountFingerprint, String driverFingerprint) {
+            this.amountFingerprint = amountFingerprint;
+            this.driverFingerprint = driverFingerprint;
         }
 
         @Override
@@ -192,7 +215,7 @@ class CustomInputTest {
 
         @Override
         public String fingerprint(String dataset, String weightField) {
-            return fingerprint;
+            return weightField == null ? amountFingerprint : driverFingerprint;
         }
     }
 }

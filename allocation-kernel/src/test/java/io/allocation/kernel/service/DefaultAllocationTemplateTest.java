@@ -478,6 +478,63 @@ class DefaultAllocationTemplateTest {
     }
 
     @Test
+    void aCoordinateCannotEncodeAnotherAmountRowInAnIdempotencyKey() {
+        var twoRows = new AmountSource.InMemory(List.of(
+                row("P1", "SRC", "100.00"), row("P1", "SRC", "200.00")));
+        var oneRow = new AmountSource.InMemory(List.of(
+                row("P1", "SRC,plant=P1,=100.00\naccount=SRC", "200.00")));
+        var options = RunCommand.Options.defaults();
+        var first = template.submit(new RunCommand("rule", twoRows, "same-key", options));
+        assertEquals("300.00", template.await(first.runId(), Duration.ofSeconds(5)).conservation().input().format());
+
+        var equivalentRows = new AmountSource.InMemory(List.of(
+                new AmountRow(Map.of("account", "SRC", "plant", "P1"), Money.parse("100", 0)),
+                row("P1", "SRC", "200.00")));
+        var replay = template.submit(new RunCommand("rule", equivalentRows,
+                "same-key", new RunCommand.Options(4, true, false, 1)));
+        assertTrue(replay.idempotentReplay());
+        assertEquals(first.runId(), replay.runId());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, assertThrows(AllocationException.class,
+                () -> template.submit(new RunCommand("rule", oneRow, "same-key", options))).code());
+
+        var second = template.submit(new RunCommand("rule", oneRow, "new-key", options));
+        assertEquals("200.00", template.await(second.runId(), Duration.ofSeconds(5)).conservation().input().format());
+    }
+
+    @Test
+    void distinctDriverFieldsCannotShareOneCachedDriverTable() throws IOException {
+        String rule = RULE
+                .replace("\"drivers\": {\"drivers\": \"drivers.csv\"}",
+                        """
+                        "drivers": {"drivers\\u0000sub": "first.csv", "drivers": "second.csv"}
+                        """)
+                .replace("""
+                        {"id": "r1", "share": "1", "driver_dataset": "drivers", "weight_field": "weight"}
+                        """.strip(), """
+                        {"id": "r1", "share": "0.5", "driver_dataset": "drivers\\u0000sub", "weight_field": "weight"},
+                        {"id": "r2", "share": "0.5", "driver_dataset": "drivers", "weight_field": "sub\\u0000weight"}
+                        """.strip());
+        Files.writeString(directory.resolve("two-drivers.json"), rule);
+        String nul = String.valueOf((char) 0);
+        String secondWeight = "sub" + nul + "weight";
+        InMemoryInput input = InMemoryInput.builder(SpecCodec.parse(rule))
+                .amounts("amounts", List.of(Map.of("plant", "P1", "account", "SRC", "amount", "100.00")))
+                .drivers("drivers" + nul + "sub", "weight", List.of(
+                        Map.of("plant", "P1", "account", "A1", "weight", "1"),
+                        Map.of("plant", "P1", "account", "A2", "weight", "1")))
+                .drivers("drivers", secondWeight, List.of(
+                        Map.of("plant", "P1", "account", "A1", secondWeight, "1"),
+                        Map.of("plant", "P1", "account", "A2", secondWeight, "3")))
+                .build();
+
+        var submitted = template.submit(new RunCommand("two-drivers", new AmountSource.Custom(input),
+                "distinct-driver-fields", RunCommand.Options.defaults()));
+        template.await(submitted.runId(), Duration.ofSeconds(5));
+        assertEquals(List.of("12.50", "25.00", "25.00", "37.50"), template.result(submitted.runId(), 1, 10)
+                .lines().stream().map(line -> line.amount().format()).sorted().toList());
+    }
+
+    @Test
     void resultsAreOnlyVisibleOncePublished() {
         repository.insert(new RunRepository.RunRecord("run-pending", "rule", "sha", null, null, "req", 2,
                 RunRepository.Status.PENDING, 0L, 0L, 0, 0L, null, null, System.currentTimeMillis(), null));

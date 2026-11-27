@@ -173,7 +173,7 @@ public final class Executor {
     private final List<RowStore> stores = new ArrayList<>();
     private final SpillSpace spill = new SpillSpace();
     private final Map<String, String> dataSha256 = new LinkedHashMap<>();
-    private final Map<String, DriverTable> driverCache = new HashMap<>();
+    private final Map<DriverField, DriverTable> driverCache = new HashMap<>();
     private final List<RunSummary.StageSummary> stageSummaries = new ArrayList<>();
     private final List<RunSink.Warning> warnings = new ArrayList<>();
 
@@ -456,7 +456,7 @@ public final class Executor {
             if (!rule.isEnabled()) {
                 continue;
             }
-            String cacheKey = rule.driverDataset() + '\0' + rule.weightField();
+            var cacheKey = new DriverField(rule.driverDataset(), rule.weightField());
             DriverTable drivers = driverCache.get(cacheKey);
             if (drivers == null) {
                 drivers = loadDrivers(rule.driverDataset(), rule.weightField());
@@ -486,6 +486,9 @@ public final class Executor {
         input.forEachDriver(dataset, weightField,
                 row -> builder.add(row.coord().members(), row.weight()));
         return builder.build();
+    }
+
+    private record DriverField(String dataset, String field) {
     }
 
     private void checkTargetCompleteness(StageSpec stage, PoolAllocator.RuleContext context) {

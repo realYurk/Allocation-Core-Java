@@ -24,14 +24,20 @@ import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.SpecCodec;
 import io.allocation.kernel.spec.StageSpec;
 
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestOutputStream;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -789,48 +795,54 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
      * same digest, so resubmitting with the same idempotency key returned the previous run's answer for
      * different numbers. Idempotency is a promise about the request, and a request is its data.
      *
-     * <p>The existing encoding includes all declared datasets and allocation references. Fingerprints
-     * are mandatory for keyed requests only where the plan actually reads the dataset.
+     * <p>The CSV encoding remains readable as previously stored. Its file fingerprints are fixed-width
+     * hex strings. Java-supplied inputs use framed fields because their fingerprints may be opaque.
      */
     private static String requestDigest(RuleResolver.RuleDocument rule, Plan plan, RunCommand command,
                                         AllocationInput input) {
         StringBuilder sb = new StringBuilder(256);
+        boolean csv = command.source() instanceof AmountSource.Csv;
+        PreviewInput memory = input instanceof PreviewInput rows ? rows : null;
+        if (!csv) {
+            sb.append(memory == null ? "allocation-custom/2\n" : "allocation-memory/2\n");
+        }
         sb.append("rule:").append(rule.sha256());
         List<String> missing = new ArrayList<>();
 
         AllocationSpec spec = plan.spec();
-        AmountSource.InMemory memory = command.source() instanceof AmountSource.InMemory inMemory ? inMemory : null;
         List<String> amountNames = new ArrayList<>(spec.amountDatasets().keySet());
         Collections.sort(amountNames);
         for (String dataset : amountNames) {
-            sb.append("\namounts:").append(dataset).append('=');
-            if (memory != null && spec.amountDatasets().size() == 1) {
-                // The single amount dataset is the one being replaced by the caller's rows.
-                sb.append(rowsDigest(memory.rows()));
-            } else {
-                String fingerprint = input.fingerprint(dataset, null);
-                sb.append(Objects.toString(fingerprint, "absent"));
-                if (fingerprint == null && plan.outgoing().containsKey(dataset)) {
-                    missing.add(dataset);
-                }
+            String fingerprint = memory == null ? input.fingerprint(dataset, null) : rowsDigest(memory.rows());
+            sb.append("\namounts:");
+            appendRequestField(sb, dataset, csv);
+            sb.append('=');
+            appendRequestField(sb, fingerprint, csv);
+            if (fingerprint == null && plan.outgoing().containsKey(dataset)) {
+                missing.add(dataset);
             }
         }
 
-        Map<String, Boolean> references = new TreeMap<>();
+        Map<DriverField, Boolean> references = new TreeMap<>(
+                Comparator.comparing(DriverField::dataset).thenComparing(DriverField::field));
         for (StageSpec stage : spec.stages()) {
             for (AllocationRule allocation : stage.allocations()) {
-                references.merge(allocation.driverDataset() + '\u0000' + allocation.weightField(),
+                var reference = new DriverField(String.valueOf(allocation.driverDataset()),
+                        String.valueOf(allocation.weightField()));
+                references.merge(reference,
                         stage.allocates() && allocation.isEnabled(), Boolean::logicalOr);
             }
         }
         for (var entry : references.entrySet()) {
-            String reference = entry.getKey();
-            int split = reference.indexOf('\u0000');
-            String dataset = reference.substring(0, split);
-            String field = reference.substring(split + 1);
+            String dataset = entry.getKey().dataset();
+            String field = entry.getKey().field();
             String fingerprint = input.fingerprint(dataset, field);
-            sb.append("\ndrivers:").append(dataset).append('.').append(field).append('=')
-                    .append(Objects.toString(fingerprint, "absent"));
+            sb.append("\ndrivers:");
+            appendRequestField(sb, dataset, csv);
+            sb.append('.');
+            appendRequestField(sb, field, csv);
+            sb.append('=');
+            appendRequestField(sb, fingerprint, csv);
             if (fingerprint == null && entry.getValue()) {
                 missing.add(dataset + "." + field);
             }
@@ -840,7 +852,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                     "idempotency key " + command.idempotencyKey() + " needs a fingerprint for "
                             + String.join(", ", missing));
         }
-        String dataDigest = SpecCodec.sha256Hex(sb.toString());
+        String dataDigest = csv ? SpecCodec.sha256Hex(sb.toString()) : digestOf(out -> out.writeChars(sb.toString()));
         RunCommand.Options options = command.options();
         if (options.retainResultLines() && !options.failOnMissingTarget()) {
             // Keep the legacy digest for the default policy so those stored runs can still replay.
@@ -850,23 +862,47 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 + options.retainResultLines() + "\n" + options.failOnMissingTarget());
     }
 
-    /**
-     * Digest of caller-supplied rows, in the order given.
-     *
-     * <p>Keys are sorted because {@link AmountRow} copies its coordinate into an immutable map whose
-     * iteration order is unspecified; hashing that order would make the digest differ between runs of the
-     * same request.
-     */
-    private static String rowsDigest(List<AmountRow> rows) {
-        StringBuilder sb = new StringBuilder(rows.size() * 32);
-        for (AmountRow row : rows) {
-            List<String> keys = new ArrayList<>(row.coord().keySet());
-            Collections.sort(keys);
-            for (String key : keys) {
-                sb.append(key).append('=').append(row.coord().get(key)).append(',');
-            }
-            sb.append('=').append(row.amount().format()).append('\n');
+    private record DriverField(String dataset, String field) {
+    }
+
+    private static void appendRequestField(StringBuilder out, String value, boolean csv) {
+        if (csv) {
+            out.append(Objects.toString(value, "absent"));
+        } else if (value == null) {
+            out.append("-1:");
+        } else {
+            out.append(value.length()).append(':').append(value);
         }
-        return SpecCodec.sha256Hex(sb.toString());
+    }
+
+    /** Hashes the exact source rows in rule dimension order and at the rule's money precision. */
+    private static String rowsDigest(List<Row> rows) {
+        return digestOf(out -> {
+            out.writeInt(rows.size());
+            for (Row row : rows) {
+                Coord coord = row.coord();
+                for (int i = 0; i < coord.size(); i++) {
+                    String member = coord.member(i);
+                    out.writeInt(member.length());
+                    out.writeChars(member);
+                }
+                out.writeLong(row.amount());
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface DigestInput {
+        void writeTo(DataOutputStream out) throws IOException;
+    }
+
+    private static String digestOf(DigestInput input) {
+        var digest = Digests.sha256();
+        try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+            input.writeTo(out);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 }
