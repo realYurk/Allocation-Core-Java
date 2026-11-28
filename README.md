@@ -142,7 +142,7 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 | Pluggable authorisation, run lifecycle events | done (`AllocationAuthorizer`, `AllocationListener`, composed if several) |
 | Metrics for actuator/Prometheus | done — 10 run-level meters from the listener, no query per scrape (`docs/API.md` §5.1) |
 | JMH baseline + regression comparison | done (`docs/PERF.md` §7) |
-| Checkpoint / resume after interruption | **not done** — an interrupted run is marked `FAILED` (`ALLOC_012`), never resumed |
+| Interruption recovery | The opt-in single-instance sweep drains old runs and discards unpublished JDBC evidence. Checkpoint-based resume remains open. |
 | Ten-million *target* driver tables | measured: 10,000,000 driver rows need ~1.5GB of heap (17.2s); below 1.5GB the run does not finish |
 
 Milestone-by-milestone history and the reasoning behind each decision: [`docs/PLAN.md`](docs/PLAN.md),

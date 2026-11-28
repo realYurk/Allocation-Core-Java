@@ -31,7 +31,7 @@ final class InterruptedRunSweep implements SmartInitializingSingleton {
 
     @Override
     public void afterSingletonsInstantiated() {
-        int abandoned = RunRecovery.abandonInterrupted(repository, bootedAt);
+        int abandoned = RunRecovery.abandonAllInterrupted(repository, bootedAt);
         if (abandoned > 0) {
             LOG.log(System.Logger.Level.WARNING,
                     abandoned + " run(s) were abandoned by a previous process and marked FAILED ("

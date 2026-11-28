@@ -330,7 +330,7 @@ Java 的 `cancel(runId)` 对这两种情况均返回 `false`。
 | `ALLOC_009` | 500 | 内部错误 | 未分类异常（必须带 traceId） |
 | `ALLOC_010` | 403 | 无权限 | `AllocationAuthorizer` 拒绝 |
 | `ALLOC_011` | 409 | 已取消 | 调用方取消；不是故障，run 状态为 `CANCELLED` |
-| `ALLOC_012` | 409 | 进程中断 | 持有该 run 的进程在完成前退出；`RunRecovery.abandonInterrupted` 把 `RUNNING`/`PENDING` 记录钉成 `FAILED` + 本码。**不会作为 HTTP 错误返回**——它是 run 记录上的失败原因，调用方从 §2.3 的 `status` 看到 `FAILED` |
+| `ALLOC_012` | 409 | 进程中断 | 恢复将中断的 `RUNNING` 或 `PENDING` 运行标记为 `FAILED`。调用方通过 §2.3 的 `status` 读取此失败码。 |
 | `ALLOC_013` | 422 | 幂等键无法验证 | 带幂等键的请求无法取得数据指纹，例如 CSV 不可读或 `AmountSource.Custom` 未提供指纹 |
 | `ALLOC_014` | 404 | 没有这个 run | id 不存在，**或者它属于另一个租户**（§5.2）。两者同一个码：告诉调用方"不是你的"就等于确认这个 id 是真的，而 run id 是陌生人与一家公司成本明细之间唯一的东西。在本次之前的版本里这种情况返回 `400` + `ALLOC_001`，那是把"找不到"说成了"你的规则有问题" |
 | `ALLOC_015` | 500 | 规则摘要不匹配 | run 存的规则字节与它记录的 digest 对不上——有人用 SQL 客户端改了行、同名规则被重新发布、或磁盘文件变了。此时这些整数该用什么 precision、什么维度顺序来打印已经说不清，回答它们是"看起来权威的错误数字"。`500` 不是 `400`：请求没问题，是服务端的控制文档坏了 |
@@ -490,6 +490,8 @@ HTTP 提交可以下调单次运行的 `options.workers` 与 `options.maxRowsInM
 
 `recover-interrupted-runs` 默认关闭：只有"一个进程独占数据库"时，"早于本次启动"才等于"没人管了"。
 单实例部署（绝大多数若依场景）可以打开；多实例部署打开它，会把另一个实例正在跑的 run 在纸面上判死。
+
+开启后，Starter 以每种状态最多 1,000 条为一批，逐批处理本次启动之前的中断运行。内置 JDBC 仓储将失败状态和暂存证据清理放在同一事务内，保留已发布结果。Java 宿主需要单批控制时可调用 `RunRecovery.abandonInterrupted`，需要处理整个积压时可调用 `abandonAllInterrupted`。重算使用新幂等键。
 
 ### 5.1 指标（可选，需要 actuator 或 micrometer）
 

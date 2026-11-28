@@ -80,6 +80,11 @@ class JdbcMySqlTest {
     }
 
     @Test
+    void recoversOnlyUnpublishedEvidence() {
+        RunRecoveryTest.assertRecoveryRemovesStagedEvidence(repository);
+    }
+
+    @Test
     void schemaHasTheFourTablesTheEngineWrites() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {

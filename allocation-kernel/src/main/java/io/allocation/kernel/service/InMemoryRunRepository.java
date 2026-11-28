@@ -169,7 +169,13 @@ public final class InMemoryRunRepository implements RunRepository {
 
     @Override
     public synchronized void update(RunRecord run) {
-        runs.put(run.runId(), transition(run));
+        RunRecord next = transition(run);
+        if (next.isAbandoned()) {
+            pools.remove(next.runId());
+            lines.remove(next.runId());
+            results.remove(next.runId());
+        }
+        runs.put(next.runId(), next);
     }
 
     private RunRecord transition(RunRecord run) {

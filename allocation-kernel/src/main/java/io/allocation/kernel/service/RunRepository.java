@@ -1,5 +1,6 @@
 package io.allocation.kernel.service;
 
+import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.exec.RunSink;
 
 import java.util.List;
@@ -66,6 +67,10 @@ public interface RunRepository {
             return new RunRecord(runId, ruleCode, ruleSha256, ruleJson, idempotencyKey, requestSha256, precision,
                     Status.FAILED, inputAmount, outputAmount, poolCount, rowCount, code, message,
                     startedAtEpochMs, finishedAt);
+        }
+
+        boolean isAbandoned() {
+            return status == Status.FAILED && ErrorCode.ABANDONED.code().equals(failureCode);
         }
 
         /**
@@ -179,7 +184,10 @@ public interface RunRepository {
     /** Inserts a new run; must fail if the id or the idempotency key already exists. */
     void insert(RunRecord run);
 
-    /** Updates an existing unfinished run. A missing or terminal run is an idempotency conflict. */
+    /**
+     * Updates an existing unfinished run. A missing or terminal run is an idempotency conflict.
+     * Repositories that persist unpublished evidence should discard it on an `ALLOC_012` transition.
+     */
     void update(RunRecord run);
 
     /**

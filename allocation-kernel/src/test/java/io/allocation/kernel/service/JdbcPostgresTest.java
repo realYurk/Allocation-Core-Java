@@ -70,6 +70,11 @@ class JdbcPostgresTest {
     }
 
     @Test
+    void recoversOnlyUnpublishedEvidence() {
+        RunRecoveryTest.assertRecoveryRemovesStagedEvidence(repository);
+    }
+
+    @Test
     void keepsDistinctTenantAndIdempotencyKeysDistinct() {
         JdbcRunRepository first = new JdbcRunRepository(dataSource, () -> "Tenant-é");
         JdbcRunRepository second = new JdbcRunRepository(dataSource, () -> "tenant-é");

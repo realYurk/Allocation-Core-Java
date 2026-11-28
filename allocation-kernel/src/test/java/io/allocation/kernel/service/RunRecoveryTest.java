@@ -1,6 +1,8 @@
 package io.allocation.kernel.service;
 
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.exec.RunSink;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,6 +84,64 @@ class RunRecoveryTest {
     @Test
     void rejectsAnImpossibleLimit() {
         assertThrows(IllegalArgumentException.class, () -> RunRecovery.abandonInterrupted(repository, BOOT, 0));
+    }
+
+    @Test
+    void drainsEveryFullBatchWithoutChangingTheSingleBatchApi() {
+        for (int i = 0; i < 5; i++) {
+            insert("running-" + i, RunRepository.Status.RUNNING, BOOT - 10 + i);
+        }
+        for (int i = 0; i < 3; i++) {
+            insert("queued-" + i, RunRepository.Status.PENDING, BOOT - 10 + i);
+        }
+        insert("at-cutoff", RunRepository.Status.RUNNING, BOOT);
+        assertEquals(4, RunRecovery.abandonInterrupted(repository, BOOT, 2));
+        assertEquals(4, RunRecovery.abandonAllInterrupted(repository, BOOT, 2));
+        assertEquals(0, RunRecovery.abandonAllInterrupted(repository, BOOT, 2));
+        assertEquals(RunRepository.Status.RUNNING, repository.find("at-cutoff").orElseThrow().status());
+    }
+
+    @Test
+    void removesStagedEvidenceFromTheInMemoryRepository() {
+        assertRecoveryRemovesStagedEvidence(repository);
+    }
+
+    static void assertRecoveryRemovesStagedEvidence(RunRepository store) {
+        long cutoff = -10_000L;
+        var interrupted = recoveryRecord("recover-old", cutoff - 1);
+        var published = recoveryRecord("recover-published", cutoff - 1);
+        store.insert(interrupted);
+        store.insert(published);
+        writeRecoveryEvidence(store, interrupted.runId());
+        writeRecoveryEvidence(store, published.runId());
+        store.update(published.published(10, 10, 1, 1, cutoff));
+
+        assertEquals(1, RunRecovery.abandonAllInterrupted(store, cutoff, 1));
+        assertEquals(0, RunRecovery.abandonAllInterrupted(store, cutoff, 1));
+        assertEquals(ErrorCode.ABANDONED.code(), store.find(interrupted.runId()).orElseThrow().failureCode());
+        assertEquals(0, store.resultCount(interrupted.runId()));
+        assertTrue(store.pools(interrupted.runId()).isEmpty());
+        assertTrue(store.lines(interrupted.runId()).isEmpty());
+        assertEquals(RunRepository.Status.PUBLISHED, store.find(published.runId()).orElseThrow().status());
+        assertEquals(1, store.resultCount(published.runId()));
+        assertEquals(1, store.pools(published.runId()).size());
+        assertEquals(1, store.lines(published.runId()).size());
+    }
+
+    static RunRepository.RunRecord recoveryRecord(String id, long started) {
+        return new RunRepository.RunRecord(id, "rule", "sha", null, null, "request", 2,
+                RunRepository.Status.RUNNING, 0, 0, 0, 0, null, null, started, null);
+    }
+
+    static void writeRecoveryEvidence(RunRepository store, String runId) {
+        var coordinate = new Coord(new String[]{"P1", "A1"});
+        try (var writer = store.openEvidence(runId)) {
+            writer.pool(new RunRepository.PoolRecord("stage", "[\"P1\"]", 10, 10, 1));
+            writer.line(new RunSink.LedgerLine("stage", "rule", "[\"P1\"]", coordinate.key(),
+                    "r1", 10, 10, 1, 1, 10));
+            writer.result(new RunSink.ResultLine("stage", "r1", coordinate, 10));
+            writer.commit();
+        }
     }
 
     /** Delegating repository so one behaviour can be swapped without a mocking framework. */

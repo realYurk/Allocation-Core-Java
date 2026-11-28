@@ -412,12 +412,6 @@ public final class JdbcRunRepository implements RunRepository {
      * to discard is logged rather than thrown: it must not replace the error that caused the run to fail.
      */
     private void discardEvidence(String runId, Connection preferred) {
-        // A failed commit call can mean the server committed and only its reply was lost.
-        String unpublished = " AND NOT EXISTS (SELECT 1 FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED')";
-        String[] statements = {
-                "DELETE FROM allocation_result WHERE run_id = ?",
-                "DELETE FROM allocation_line WHERE run_id = ?",
-                "DELETE FROM allocation_pool WHERE run_id = ?"};
         Connection connection = preferred;
         boolean owned = false;
         try {
@@ -426,13 +420,7 @@ public final class JdbcRunRepository implements RunRepository {
                 owned = true;
                 connection.setAutoCommit(false);
             }
-            for (String sql : statements) {
-                try (PreparedStatement statement = connection.prepareStatement(sql + unpublished)) {
-                    statement.setString(1, runId);
-                    statement.setString(2, runId);
-                    statement.executeUpdate();
-                }
-            }
+            deleteUnpublishedEvidence(connection, runId);
             connection.commit();
         } catch (SQLException e) {
             LOG.log(System.Logger.Level.WARNING,
@@ -444,6 +432,19 @@ public final class JdbcRunRepository implements RunRepository {
                 } catch (SQLException ignored) {
                     // Closing a connection we already failed to use adds nothing.
                 }
+            }
+        }
+    }
+
+    private static void deleteUnpublishedEvidence(Connection connection, String runId) throws SQLException {
+        // A failed commit call can mean the server committed and only its reply was lost.
+        String unpublished = " AND NOT EXISTS (SELECT 1 FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED')";
+        for (String table : List.of("allocation_result", "allocation_line", "allocation_pool")) {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + table + " WHERE run_id = ?" + unpublished)) {
+                statement.setString(1, runId);
+                statement.setString(2, runId);
+                statement.executeUpdate();
             }
         }
     }
@@ -581,7 +582,12 @@ public final class JdbcRunRepository implements RunRepository {
      */
     @Override
     public void update(RunRecord run) {
-        inTransaction("update a run", connection -> updateRun(connection, run));
+        inTransaction("update a run", connection -> {
+            updateRun(connection, run);
+            if (run.isAbandoned()) {
+                deleteUnpublishedEvidence(connection, run.runId());
+            }
+        });
     }
 
     private static void updateRun(Connection connection, RunRecord run) throws SQLException {

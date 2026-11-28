@@ -107,6 +107,35 @@ class JdbcServiceTest {
         assertSparseResultPages(directory, repository);
     }
 
+    @Test
+    void recoversOnlyTheUnpublishedEvidence() {
+        RunRecoveryTest.assertRecoveryRemovesStagedEvidence(repository);
+    }
+
+    @Test
+    void recoveryRollsBackTheStatusIfEvidenceCleanupFails() throws SQLException {
+        var run = RunRecoveryTest.recoveryRecord("recover-retry", 1);
+        repository.insert(run);
+        RunRecoveryTest.writeRecoveryEvidence(repository, run.runId());
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TRIGGER block_recovery BEFORE DELETE ON allocation_pool
+                    BEGIN SELECT RAISE(ABORT, 'recovery test'); END
+                    """);
+        }
+
+        assertThrows(AllocationException.class, () -> RunRecovery.abandonAllInterrupted(repository, 2));
+        assertEquals(RunRepository.Status.RUNNING, repository.find(run.runId()).orElseThrow().status());
+        assertEquals(1, repository.resultCount(run.runId()));
+        assertEquals(1, repository.lines(run.runId()).size());
+
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("DROP TRIGGER block_recovery");
+        }
+        assertEquals(1, RunRecovery.abandonAllInterrupted(repository, 2));
+        assertEquals(0, repository.resultCount(run.runId()));
+    }
+
     static void assertSparseResultPages(Path folder, JdbcRunRepository store) throws IOException {
         Files.writeString(folder.resolve("rule.json"), RULE);
         var amounts = new StringBuilder("plant,account,amount\n");

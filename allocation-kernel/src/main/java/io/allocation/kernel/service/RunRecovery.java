@@ -4,7 +4,6 @@ import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Closes runs whose process is gone.
@@ -31,8 +30,10 @@ import java.util.Optional;
  */
 public final class RunRecovery {
 
-    /** How many candidates one call will look at. A backlog can be worked through by calling again. */
+    /** Maximum candidates per state in one batch. */
     public static final int DEFAULT_LIMIT = 1_000;
+    private static final List<RunRepository.Status> UNFINISHED =
+            List.of(RunRepository.Status.RUNNING, RunRepository.Status.PENDING);
 
     static final String MESSAGE =
             "abandoned: the process that owned this run stopped before it finished; resubmit to compute it";
@@ -55,29 +56,11 @@ public final class RunRecovery {
      * @return how many runs were actually transitioned
      */
     public static int abandonInterrupted(RunRepository repository, long startedBeforeEpochMs, int limit) {
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be at least 1");
-        }
+        requirePositiveLimit(limit);
         int abandoned = 0;
-        for (RunRepository.Status status : List.of(RunRepository.Status.RUNNING, RunRepository.Status.PENDING)) {
-            for (RunRepository.RunRecord record : repository.byStatus(status, limit)) {
-                if (record.startedAtEpochMs() >= startedBeforeEpochMs) {
-                    continue;
-                }
-                try {
-                    repository.update(record.failed(ErrorCode.ABANDONED.code(), MESSAGE,
-                            System.currentTimeMillis()));
-                } catch (AllocationException failure) {
-                    if (failure.code() == ErrorCode.IDEMPOTENCY_CONFLICT
-                            && repository.find(record.runId()).map(run -> run.status().terminal()).orElse(true)) {
-                        continue;
-                    }
-                    throw failure;
-                }
-                if (wasAbandoned(repository.find(record.runId()))) {
-                    abandoned++;
-                }
-            }
+        for (RunRepository.Status status : UNFINISHED) {
+            abandoned = Math.addExact(abandoned,
+                    abandonBatch(repository, candidates(repository, status, startedBeforeEpochMs, limit)));
         }
         return abandoned;
     }
@@ -87,9 +70,66 @@ public final class RunRecovery {
         return abandonInterrupted(repository, startedBeforeEpochMs, DEFAULT_LIMIT);
     }
 
-    private static boolean wasAbandoned(Optional<RunRepository.RunRecord> record) {
-        return record.isPresent()
-                && record.get().status() == RunRepository.Status.FAILED
-                && ErrorCode.ABANDONED.code().equals(record.get().failureCode());
+    /** Drains the backlog in bounded batches using the same cutoff for every pass. */
+    public static int abandonAllInterrupted(RunRepository repository, long startedBeforeEpochMs, int batchSize) {
+        requirePositiveLimit(batchSize);
+        int abandoned = 0;
+        for (RunRepository.Status status : UNFINISHED) {
+            String previousHead = null;
+            while (true) {
+                List<RunRepository.RunRecord> batch = candidates(repository, status, startedBeforeEpochMs, batchSize);
+                if (batch.isEmpty()) {
+                    break;
+                }
+                String head = batch.getFirst().runId();
+                if (head.equals(previousHead)) {
+                    throw new AllocationException(ErrorCode.INTERNAL,
+                            "interrupted run recovery did not advance past " + head);
+                }
+                abandoned = Math.addExact(abandoned, abandonBatch(repository, batch));
+                if (batch.size() < batchSize) {
+                    break;
+                }
+                previousHead = head;
+            }
+        }
+        return abandoned;
+    }
+
+    /** Drains the backlog with batches of {@link #DEFAULT_LIMIT}. */
+    public static int abandonAllInterrupted(RunRepository repository, long startedBeforeEpochMs) {
+        return abandonAllInterrupted(repository, startedBeforeEpochMs, DEFAULT_LIMIT);
+    }
+
+    private static void requirePositiveLimit(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be at least 1");
+        }
+    }
+
+    private static List<RunRepository.RunRecord> candidates(RunRepository repository, RunRepository.Status status,
+                                                            long cutoff, int limit) {
+        return repository.byStatus(status, limit).stream()
+                .takeWhile(record -> record.startedAtEpochMs() < cutoff)
+                .toList();
+    }
+
+    private static int abandonBatch(RunRepository repository, List<RunRepository.RunRecord> batch) {
+        int abandoned = 0;
+        for (RunRepository.RunRecord record : batch) {
+            try {
+                repository.update(record.failed(ErrorCode.ABANDONED.code(), MESSAGE, System.currentTimeMillis()));
+            } catch (AllocationException failure) {
+                if (failure.code() == ErrorCode.IDEMPOTENCY_CONFLICT
+                        && repository.find(record.runId()).map(run -> run.status().terminal()).orElse(true)) {
+                    continue;
+                }
+                throw failure;
+            }
+            if (repository.find(record.runId()).filter(RunRepository.RunRecord::isAbandoned).isPresent()) {
+                abandoned++;
+            }
+        }
+        return abandoned;
     }
 }
