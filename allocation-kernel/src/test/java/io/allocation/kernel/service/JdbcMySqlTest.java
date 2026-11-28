@@ -156,6 +156,25 @@ class JdbcMySqlTest {
     }
 
     @Test
+    void tenantAndIdempotencyIdentityMatchJavaStringEquality() {
+        var original = new JdbcRunRepository(dataSource, () -> "Tenant-É");
+        var differentTenant = new JdbcRunRepository(dataSource, () -> "tenant-É");
+        original.insert(run("mysql-identity-1", "Batch-É", 0L, 0L));
+        assertTrue(differentTenant.find("mysql-identity-1").isEmpty());
+        assertTrue(differentTenant.findByIdempotencyKey("Batch-É").isEmpty());
+        assertTrue(original.findByIdempotencyKey("batch-e").isEmpty());
+        assertTrue(original.findByIdempotencyKey("Batch-É ").isEmpty());
+
+        differentTenant.insert(run("mysql-identity-2", "Batch-É", 0L, 0L));
+        original.insert(run("mysql-identity-3", "batch-e", 0L, 0L));
+        original.insert(run("mysql-identity-4", "Batch-É ", 0L, 0L));
+        assertEquals("mysql-identity-1", original.findByIdempotencyKey("Batch-É").orElseThrow().runId());
+        assertEquals("mysql-identity-2", differentTenant.findByIdempotencyKey("Batch-É").orElseThrow().runId());
+        assertEquals("mysql-identity-3", original.findByIdempotencyKey("batch-e").orElseThrow().runId());
+        assertEquals("mysql-identity-4", original.findByIdempotencyKey("Batch-É ").orElseThrow().runId());
+    }
+
+    @Test
     void statusSweepOrdersOldestFirstAndHonoursTheLimit() {
         repository.insert(state("mysql06old", RunRepository.Status.RUNNING, 1_000L));
         repository.insert(state("mysql06newer", RunRepository.Status.RUNNING, 2_000L));

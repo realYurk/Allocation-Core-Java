@@ -39,7 +39,7 @@ import org.springframework.context.annotation.Bean;
  * are intentional: a starter that cannot be turned off is a starter that gets forked.
  */
 @AutoConfiguration(after = AllocationAutoConfiguration.class)
-@ConditionalOnClass(AllocationListener.class)
+@ConditionalOnClass({AllocationListener.class, MeterRegistry.class})
 @ConditionalOnProperty(prefix = "allocation.metrics", name = "enabled", havingValue = "true",
         matchIfMissing = true)
 public class AllocationMetricsAutoConfiguration {

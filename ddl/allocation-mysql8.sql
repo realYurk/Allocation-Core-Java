@@ -1,4 +1,4 @@
--- Allocation Core — MySQL 8 schema.
+-- Allocation Core — MySQL 8.0.17+ schema.
 --
 -- Money convention: every *_amount column is an integer count of 10^-precision units, where precision
 -- comes from the rule (0..6). A value of 123456 at precision 2 means 1234.56. Storing scaled integers
@@ -15,7 +15,7 @@
 -- run, and it is the run that is filtered.
 CREATE TABLE IF NOT EXISTS allocation_run (
   run_id          VARCHAR(32)  NOT NULL,
-  tenant_id       VARCHAR(64)  NOT NULL DEFAULT '',
+  tenant_id       VARCHAR(64)  COLLATE utf8mb4_0900_bin NOT NULL DEFAULT '',
   rule_code       VARCHAR(64)  NOT NULL,
   rule_sha256     CHAR(64)     NOT NULL,
   -- The rule this run executed, byte for byte. TEXT and not a JSON type on purpose: MySQL's JSON and
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS allocation_run (
   -- digest recorded above is a digest of the exact bytes. A database that reformats the document would
   -- make every run fail its own integrity check.
   rule_json       LONGTEXT         NULL,
-  idempotency_key VARCHAR(128)     NULL,
+  idempotency_key VARCHAR(128) COLLATE utf8mb4_0900_bin NULL,
   request_sha256  CHAR(64)     NOT NULL,
   status          VARCHAR(16)  NOT NULL,
   -- The rule's precision (decimal places, 0..6). Named `scale`, not `precision`, on purpose: PRECISION

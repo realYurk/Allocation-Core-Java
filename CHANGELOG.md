@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- Spring Starter 在宿主未安装 Micrometer 时自动跳过指标装配。
+- JDBC 核对查询返回的租户和幂等键。MySQL 新库精确区分大小写、重音及尾随空格，现有库需执行 `ddl/migrations/002-mysql-exact-identities.sql`。
 - 规则支持从驱动行动态取得 SKU、门店等目标。新增公司与月份隔离的 SKU 快速接入示例，费用表可省略由规则生成的 SKU 列。
 - JDBC 结果按实际行编号分页，对账按真实游标扫描，兼容历史稀疏序号和超大页码。
 - 尾差解释记录完整候选的结算排名，结果查询直接使用账本中的决定。现有 JDBC 库升级前需执行 `ddl/migrations/001-settlement-order.sql`。

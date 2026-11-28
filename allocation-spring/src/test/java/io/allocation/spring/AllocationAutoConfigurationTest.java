@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockMakers;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -18,6 +19,7 @@ import javax.sql.DataSource;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -178,6 +180,21 @@ class AllocationAutoConfigurationTest {
                     assertEquals(1.0, registry.get("allocation.run.pools").summary().totalAmount(),
                             "one pool, one pool in the summary");
                     assertEquals(0.0, registry.get("allocation.run.in.flight").gauge().value());
+                });
+    }
+
+    @Test
+    void theStarterCanRunWithoutMicrometer(@TempDir Path directory) throws java.io.IOException {
+        writeProbeRule(directory);
+
+        runner.withConfiguration(AutoConfigurations.of(AllocationMetricsAutoConfiguration.class))
+                .withClassLoader(new FilteredClassLoader("io.micrometer.core"))
+                .withPropertyValues("allocation.working-directory=" + directory,
+                        "allocation.rules-directory=" + directory)
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertFalse(context.containsBean("allocationMetrics"));
+                    runProbe(context.getBean(AllocationTemplate.class), directory);
                 });
     }
 

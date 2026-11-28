@@ -341,7 +341,7 @@ DDL 是代码，只保留一份，放在 `ddl/`：
 
 | 文件 | 目标 |
 |---|---|
-| `ddl/allocation-mysql8.sql` | MySQL 8（若依默认） |
+| `ddl/allocation-mysql8.sql` | MySQL 8.0.17+ |
 | `ddl/allocation-postgres.sql` | PostgreSQL 15+ |
 | `ddl/allocation-sqlite.sql` | 本地与测试；由 `SchemaTest` 在 CI 中实际执行 |
 
@@ -350,6 +350,9 @@ utf8mb4 坐标往返。PostgreSQL DDL 有结构检查，仍待真实数据库集
 
 **现有 JDBC 库升级前**，执行一次 [尾差证据迁移](../ddl/migrations/001-settlement-order.sql)。
 新建库直接使用对应 DDL。迁移保留历史明细，旧行的排名标记为未知。
+
+现有 MySQL 库另需执行 [租户与幂等键迁移](../ddl/migrations/002-mysql-exact-identities.sql)。
+该迁移重建相关索引，使租户与幂等键区分大小写、重音和尾随空格。升级前备份，按表大小安排迁移窗口。
 
 四张表：`allocation_run` / `allocation_pool` / `allocation_line` / `allocation_result`。对账结果**不落表**：
 它是 `ReconcileOutcome`（一个计数摘要）和一份 `differences.csv`，因为对账的产物是一份要给人看、要归档的

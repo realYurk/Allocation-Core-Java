@@ -128,7 +128,7 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 |---|---|
 | Money, largest-remainder settlement, tie-break by identity | done — byte-identical to the frozen Go corpus |
 | Rule model, planner, multi-stage executor (MERGE, filters, hierarchies) | done |
-| Evidence, idempotent runs, JDBC persistence (MySQL 8 / PostgreSQL 15 / SQLite) | done |
+| Evidence, idempotent runs, JDBC persistence | MySQL 8.0.17+ and SQLite tested. PostgreSQL ships a schema and still needs a real-server integration suite. |
 | Reconciliation (in-memory and sharded-on-disk) | done — 10M × 2 rows in 128MB |
 | Scale: 10M amount rows in a 64MB heap | done (`docs/PERF.md`) |
 | Service layer: preview / submit / status / result / explain / reconcile / cancel | done, with live progress |

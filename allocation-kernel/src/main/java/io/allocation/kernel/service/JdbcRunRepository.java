@@ -71,7 +71,7 @@ public final class JdbcRunRepository implements RunRepository {
     private static final String SELECT_RUN = """
             SELECT run_id, rule_code, rule_sha256, rule_json, idempotency_key, request_sha256, scale,
                    status, input_amount, output_amount, pool_count, row_count, failure_code,
-                   failure_message, started_at, finished_at
+                   failure_message, started_at, finished_at, tenant_id
               FROM allocation_run
             """;
 
@@ -466,9 +466,8 @@ public final class JdbcRunRepository implements RunRepository {
     @Override
     public Optional<RunRecord> find(String runId) {
         String tenant = tenant();
-        return tenant == null
-                ? queryOne(SELECT_RUN + " WHERE run_id = ?", runId)
-                : queryOne(SELECT_RUN + " WHERE run_id = ?" + TENANT_CLAUSE, runId, tenant);
+        String scope = tenant == null ? "" : TENANT_CLAUSE;
+        return queryOne(SELECT_RUN + " WHERE run_id = ?" + scope, "run_id", runId, tenant);
     }
 
     @Override
@@ -481,7 +480,7 @@ public final class JdbcRunRepository implements RunRepository {
         // Always scoped, with the empty tenant standing in for "no context". A key is only unique within
         // a tenant, so an unscoped lookup would let a batch job collide with a company's key — and, worse,
         // hand it that company's run. Reads of a run id are a different question, answered by find().
-        return queryOne(SELECT_RUN + " WHERE idempotency_key = ?" + TENANT_CLAUSE, idempotencyKey,
+        return queryOne(SELECT_RUN + " WHERE idempotency_key = ?" + TENANT_CLAUSE, "idempotency_key", idempotencyKey,
                 Objects.requireNonNullElse(tenant(), ""));
     }
 
@@ -515,14 +514,20 @@ public final class JdbcRunRepository implements RunRepository {
         }
     }
 
-    private Optional<RunRecord> queryOne(String sql, String... parameters) {
+    private Optional<RunRecord> queryOne(String sql, String identityColumn, String identity, String expectedTenant) {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (int i = 0; i < parameters.length; i++) {
-                statement.setString(1 + i, parameters[i]);
+            statement.setString(1, identity);
+            if (expectedTenant != null) {
+                statement.setString(2, expectedTenant);
             }
             try (ResultSet rs = statement.executeQuery()) {
-                return rs.next() ? Optional.of(run(rs)) : Optional.empty();
+                // Legacy databases may match other spellings under a case-insensitive collation.
+                if (!rs.next() || !Objects.equals(identity, rs.getString(identityColumn))
+                        || (expectedTenant != null && !expectedTenant.equals(rs.getString("tenant_id")))) {
+                    return Optional.empty();
+                }
+                return Optional.of(run(rs));
             }
         } catch (SQLException e) {
             throw translate("read a run", e);
