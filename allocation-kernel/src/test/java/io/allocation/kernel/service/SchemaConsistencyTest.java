@@ -19,18 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The three dialects must describe the same schema.
  *
- * <p>CI can execute one of them — SQLite, because it is embeddable. The other two are the ones that
- * actually get deployed (MySQL in a RuoYi application, PostgreSQL where the financial team runs), and
- * until now the only thing keeping them in step with SQLite was that somebody looked. That is not a
- * mechanism: a column added to one file and not the others compiles, passes every test, and fails on the
- * customer's database at the worst possible moment — the first deploy.
- *
- * <p>What this proves is narrow and worth stating precisely: the three files declare the same tables with
- * the same columns in the same order. It does <em>not</em> prove MySQL will accept the syntax; only a
- * server does that, and CI has none. Column types are also not compared, because they legitimately
- * differ ({@code TEXT} versus {@code VARCHAR(1024)}, {@code INTEGER} versus {@code BIGINT} returning the
- * same Java value). Comparing names catches the mistake that actually happens — a forgotten column —
- * without forcing the dialects into a shape none of them wants.
+ * <p>This test compares table names and column order. Real-server suites verify the JDBC behaviour
+ * and SQL dialects. Column types and indexes can differ to suit each database.
  */
 class SchemaConsistencyTest {
 

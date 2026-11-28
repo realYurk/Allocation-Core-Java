@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class JdbcServiceTest {
 
-    private static final String RULE = """
+    static final String RULE = """
             {
               "schema": "allocation-ir/2.0",
               "rounding_policy": "LARGEST_REMAINDER_IDENTITY",

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- PostgreSQL 15 和 18 加入真实数据库门禁，覆盖分页对账、并发幂等、失败回收与旧库迁移。
+- PostgreSQL 长坐标不再受账本 B-tree 索引项长度限制。已有 PostgreSQL 库使用 `ddl/migrations/003-postgres-long-coordinates.sql` 更新索引。
 - Starter 升级到 Spring Boot 4.2.0，Java 仍以 21 为基线。
 - REST 改为显式启用，并在解析数据集前检查授权。HTTP 的 CSV `path` 使用宿主注册的 ID，调用方的 worker 与阶段缓冲区上限由宿主控制。
 - Spring Starter 在宿主未安装 Micrometer 时自动跳过指标装配。

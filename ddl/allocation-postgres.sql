@@ -73,9 +73,11 @@ CREATE TABLE IF NOT EXISTS allocation_line (
   PRIMARY KEY (run_id, seq)
 );
 
-CREATE INDEX IF NOT EXISTS idx_line_target ON allocation_line (run_id, target_key);
--- Reading one pool's ledger group is how a result page explains its ranks without reading the run.
-CREATE INDEX IF NOT EXISTS idx_line_pool ON allocation_line (run_id, stage_id, rule_id, pool_key);
+-- Coordinate keys may exceed the maximum size of a B-tree entry. Hash indexes cover equality
+-- on the full key, which PostgreSQL rechecks on the row. The stage index uses only bounded fields.
+CREATE INDEX IF NOT EXISTS idx_line_target_hash ON allocation_line USING hash (target_key);
+CREATE INDEX IF NOT EXISTS idx_line_pool_hash ON allocation_line USING hash (pool_key);
+CREATE INDEX IF NOT EXISTS idx_line_stage_rule ON allocation_line (run_id, stage_id, rule_id);
 
 -- Terminal output rows; see the MySQL variant for why coordinate is one JSON key.
 CREATE TABLE IF NOT EXISTS allocation_result (

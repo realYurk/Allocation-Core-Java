@@ -11,7 +11,7 @@
 |---|---|
 | 服务层（`io.allocation.kernel.service`） | ✅ 已实现：`AllocationTemplate` 的七个方法（含 `cancel`）、幂等键、虚拟线程执行、有界准入、**运行中实时进度**（`status()` 在 run 执行期间返回 `pools/totalPools/rows`，不是只在结束时给数） |
 | 对账（`io.allocation.kernel.reconcile`） | ✅ 已实现：坐标级比较、容差、重复策略、科目汇总、差异文件。**服务层与 CLI 都走分片流式实现** `ShardedReconciler`：结果分页读库、参考流式读文件、磁盘分片比较（千万行、128MB 堆，见 `docs/PERF.md`）；内存版 `Reconciler` 只用于小数据与测试 |
-| 数据库 schema（`ddl/`） | ✅ 已实现：MySQL 8 / PostgreSQL 15+ / SQLite，SQLite 版本由 `SchemaTest` 实际执行 |
+| 数据库 schema（`ddl/`） | ✅ 已实现：SQLite、本地和 CI 的 MySQL 及 PostgreSQL 真实数据库测试 |
 | 存储适配器 | ✅ JDBC（`JdbcRunRepository`，零运行时依赖，由 `JdbcRunRepositoryTest` 与 `JdbcServiceTest` 对真实库验证）；MyBatis 适配器可选，非必需 |
 | REST 控制器（§2）与 starter 装配（§6） | ✅ 已实现并**在真实端口上验证**（`AllocationHttpTest`：`@SpringBootTest(RANDOM_PORT)`，宿主包下不扫描本组件，所有 Bean 都来自 `AutoConfiguration.imports`）：`allocation-spring` 七个端点全通（preview / submit / status / result / explain / reconcile / cancel），错误码到 HTTP 状态在 `AllocationExceptionHandler` 里只有一张表，`stageId`/`allocationId`/`poolKey` 随错误响应返回；starter 用 `@ConditionalOnMissingBean` 装配引擎与 Web 层，宿主可整体替换。测试 24 个（`AllocationControllerTest` 19 + `AllocationAutoConfigurationTest` 5），跑真实引擎而非 mock |
 | 取消（§2.7） | ✅ 已实现：`AllocationTemplate.cancel(runId)`，池批次边界生效，终态 `CANCELLED` 且**不发布**任何证据；不属于本进程的 run 返回 `false`（`ALLOC_011` 见 §3） |
@@ -351,14 +351,27 @@ DDL 是代码，只保留一份，放在 `ddl/`：
 | `ddl/allocation-postgres.sql` | PostgreSQL 15+ |
 | `ddl/allocation-sqlite.sql` | 本地与测试；由 `SchemaTest` 在 CI 中实际执行 |
 
-真实 MySQL 8.4 由独立 CI 任务执行 `JdbcMySqlTest`。覆盖建表、幂等、稀疏序号分页和对账、租户隔离及
-utf8mb4 坐标往返。PostgreSQL DDL 有结构检查，仍待真实数据库集成验证。
+CI 运行 MySQL 8.4 的 `JdbcMySqlTest` 及 PostgreSQL 15 和 18 的 `JdbcPostgresTest`。
+覆盖建表、稀疏序号分页和对账、租户隔离与幂等。PostgreSQL 用例另覆盖并发提交、已刷盘证据的失败回收、长坐标发布与解释、旧库索引迁移。
+
+使用专用测试库可本地运行 PostgreSQL 验证。测试会在所选库中创建和清理各自生成的 schema，请为测试用户提供建 schema 的权限。
+
+```bash
+mvn -pl allocation-kernel test -Dtest=JdbcPostgresTest \
+  -Dpostgres.url=jdbc:postgresql://127.0.0.1:5432/allocation_tests \
+  -Dpostgres.user=allocation -Dpostgres.password=allocation-ci
+```
+
+MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3306 -Dmysql.user=... -Dmysql.password=...`。
 
 **现有 JDBC 库升级前**，执行一次 [尾差证据迁移](../ddl/migrations/001-settlement-order.sql)。
 新建库直接使用对应 DDL。迁移保留历史明细，旧行的排名标记为未知。
 
 现有 MySQL 库另需执行 [租户与幂等键迁移](../ddl/migrations/002-mysql-exact-identities.sql)。
 该迁移重建相关索引，使租户与幂等键区分大小写、重音和尾随空格。升级前备份，按表大小安排迁移窗口。
+
+现有 PostgreSQL 库另需执行 [长坐标索引迁移](../ddl/migrations/003-postgres-long-coordinates.sql)。
+它在同一事务内创建新索引并移除旧索引，保留所有明细。用包含分摊表的 schema 作为搜索路径，按账本大小安排写入维护窗口。
 
 四张表：`allocation_run` / `allocation_pool` / `allocation_line` / `allocation_result`。对账结果**不落表**：
 它是 `ReconcileOutcome`（一个计数摘要）和一份 `differences.csv`，因为对账的产物是一份要给人看、要归档的
@@ -629,5 +642,5 @@ SPI 原则：**默认实现必须能在空配置下工作**；宿主替换不应
 | Spring Boot | Starter 在 4.2.0 上构建并验证。内核与 Spring 独立。 |
 | JDK | 21（最低 17，若使用 17 需关闭虚拟线程特性） |
 | MyBatis | 3.5.x；同时提供无持久化模式（纯内存） |
-| 数据库 | MySQL 8 / PostgreSQL 15+；Oracle 提供 DDL 但不承诺性能 |
+| 数据库 | MySQL 8.0.17+、PostgreSQL 15+、SQLite。CI 另验证 MySQL 8.4 与 PostgreSQL 15、18。 |
 | 与 Go 版兼容 | `spec-v1` 语料下 L1 全绿、L2 在单阶段子集全绿 |

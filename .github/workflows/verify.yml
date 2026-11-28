@@ -77,6 +77,50 @@ jobs:
           path: 'allocation-kernel/target/surefire-reports/*.txt'
           if-no-files-found: ignore
 
+  verify-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['15', '18']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: allocation_tests
+          POSTGRES_USER: allocation
+          POSTGRES_PASSWORD: allocation-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U allocation -d allocation_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: verify the shipped schema, migration, and JDBC service on PostgreSQL
+        run: >-
+          mvn -B -ntp -pl allocation-kernel test
+          -Dtest=JdbcPostgresTest
+          -Dpostgres.url=jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/allocation_tests
+          -Dpostgres.user=allocation
+          -Dpostgres.password=allocation-ci
+      - name: keep the PostgreSQL test report when something fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-${{ matrix.postgres }}-surefire-reports
+          path: 'allocation-kernel/target/surefire-reports/*.txt'
+          if-no-files-found: ignore
+
   # Benchmarks are not part of the gate, and deliberately cannot fail it: the checked-in baseline was
   # measured on a specific machine, and a GitHub runner has a different CPU, a different memory
   # subsystem and a different JVM vendor build. Comparing across machines produces a number that looks

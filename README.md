@@ -108,8 +108,8 @@ mvn verify
 ```
 
 The verification gate runs the kernel, golden corpus, starter and example suites, including REST calls to a real
-application on a random port. GitHub Actions also runs the JDBC suite on MySQL 8.4. To run that suite locally,
-point `mvn -pl allocation-kernel test -Dtest=JdbcMySqlTest -Dmysql.url=...` at a test server.
+application on a random port. GitHub Actions also runs JDBC integration tests on MySQL 8.4 and PostgreSQL 15 and 18.
+See the [database setup and integration-test commands](docs/API.md#4-数据库-ddl).
 
 Want to see it work before reading anything?
 
@@ -130,7 +130,7 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 |---|---|
 | Money, largest-remainder settlement, tie-break by identity | done — byte-identical to the frozen Go corpus |
 | Rule model, planner, multi-stage executor (MERGE, filters, hierarchies) | done |
-| Evidence, idempotent runs, JDBC persistence | MySQL 8.0.17+ and SQLite tested. PostgreSQL ships a schema and still needs a real-server integration suite. |
+| Evidence, idempotent runs, JDBC persistence | SQLite, MySQL 8, and PostgreSQL 15 and 18 have real database tests |
 | Reconciliation (in-memory and sharded-on-disk) | done — 10M × 2 rows in 128MB |
 | Scale: 10M amount rows in a 64MB heap | done (`docs/PERF.md`) |
 | Service layer: preview / submit / status / result / explain / reconcile / cancel | done, with live progress |
