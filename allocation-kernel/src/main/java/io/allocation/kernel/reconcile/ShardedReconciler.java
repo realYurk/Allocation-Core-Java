@@ -5,6 +5,7 @@ import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.io.CsvWriter;
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
 
 import java.io.BufferedInputStream;
@@ -13,14 +14,19 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -69,6 +75,7 @@ public final class ShardedReconciler {
 
     /** Name of the difference file inside a published report directory. */
     public static final String DIFFERENCES_FILE = "differences.csv";
+    public static final String SUMMARY_FILE = "summary.json";
 
     private ShardedReconciler() {
     }
@@ -89,6 +96,7 @@ public final class ShardedReconciler {
             if (top < 0) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "top must be nonnegative");
             }
+            duplicates = duplicates == null ? Reconciler.DuplicatePolicy.AGGREGATE : duplicates;
             if (precision < 0 || precision > 6) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "precision must be 0..6, got " + precision);
             }
@@ -163,6 +171,11 @@ public final class ShardedReconciler {
         public long totalDifferences() {
             return differed + missing + extra;
         }
+
+        /** The manifest published alongside the differences, or {@code null} for an in-memory result. */
+        public Path summaryFile() {
+            return differences == null ? null : differences.resolveSibling(SUMMARY_FILE);
+        }
     }
 
     // ---------------------------------------------------------------- entry points
@@ -220,42 +233,33 @@ public final class ShardedReconciler {
         Files.createDirectories(parent);
         Path scratch = Files.createTempDirectory(parent, ".reconcile-");
         boolean published = false;
+        boolean archive = target != null || versionedParent != null;
         try {
-            Side[] sides = partition(actual, reference, options, scratch);
+            Side[] sides = partition(actual, reference, options, scratch, archive);
             Side actualSide = sides[0];
             Side referenceSide = sides[1];
 
             Path differences = scratch.resolve(DIFFERENCES_FILE);
-            Comparison comparison = comparePartitions(scratch, options, differences);
+            Comparison comparison = comparePartitions(scratch, options, differences, archive);
 
-            Path publishedFile = null;
             if (versionedParent != null) {
-                target = versionedParent.resolve("v2-" + referenceSide.sha256 + "-t" + options.tolerance()
-                        + "-" + options.duplicates().name());
+                target = versionedParent.resolve("v3-" + referenceSide.sha256 + "-"
+                        + ReconciliationManifest.optionsDigest(options));
             }
-            if (target != null) {
-                deletePartitions(scratch, options.shards());
-                publishedFile = target.resolve(DIFFERENCES_FILE);
-                if (versionedParent == null || !Files.isRegularFile(publishedFile)) {
-                    try {
-                        publishDirectory(scratch, target);
-                        published = true;
-                    } catch (IOException e) {
-                        if (versionedParent == null || !Files.isRegularFile(publishedFile)) {
-                            throw e;
-                        }
-                        // A concurrent comparison of this same input and settings published first.
-                    }
-                }
-            }
-            String status = comparison.differed == 0 && comparison.missing == 0 && comparison.extra == 0
-                    ? "MATCH" : "DIFFERENCES";
-            return new Summary(status, comparison.matched, comparison.differed, comparison.missing,
+            Path publishedFile = target == null ? null : target.resolve(DIFFERENCES_FILE);
+            Summary summary = new Summary(comparison.status(), comparison.matched, comparison.differed, comparison.missing,
                     comparison.extra, actualSide.rows, referenceSide.rows, comparison.actualDuplicates,
                     comparison.referenceDuplicates, format(actualSide.total, options.precision()),
                     format(referenceSide.total, options.precision()), actualSide.sha256, referenceSide.sha256,
                     options.shards(), options.shards(), comparison.accounts, comparison.top, publishedFile,
                     (System.nanoTime() - started) / 1_000_000L);
+            if (target != null) {
+                deletePartitions(scratch, options.shards());
+                ReconciliationManifest.write(scratch.resolve(SUMMARY_FILE), summary, options,
+                        actualSide.rowDigest, referenceSide.rowDigest, comparison.differencesSha256);
+                published = publishReport(scratch, target, versionedParent != null, comparison.differencesSha256);
+            }
+            return summary;
         } finally {
             if (!published) {
                 deleteQuietly(scratch);
@@ -266,7 +270,7 @@ public final class ShardedReconciler {
     // ---------------------------------------------------------------- pass 1
 
     /** Per-side totals gathered while partitioning. */
-    private record Side(long rows, BigInteger total, String sha256) {
+    private record Side(long rows, BigInteger total, String sha256, boolean rowDigest) {
     }
 
     /**
@@ -277,7 +281,8 @@ public final class ShardedReconciler {
      *
      * @return the actual side's totals, then the reference side's
      */
-    private static Side[] partition(AmountRows actual, AmountRows reference, Options options, Path scratch)
+    private static Side[] partition(AmountRows actual, AmountRows reference, Options options, Path scratch,
+                                    boolean archive)
             throws IOException {
         DataOutputStream[] out = new DataOutputStream[options.shards()];
         try {
@@ -285,8 +290,8 @@ public final class ShardedReconciler {
                 out[i] = new DataOutputStream(new BufferedOutputStream(
                         Files.newOutputStream(scratch.resolve(partName(i))), 64 * 1024));
             }
-            Side actualSide = streamSide(actual, SIDE_ACTUAL, options, out);
-            Side referenceSide = streamSide(reference, SIDE_REFERENCE, options, out);
+            Side actualSide = streamSide(actual, SIDE_ACTUAL, options, out, archive);
+            Side referenceSide = streamSide(reference, SIDE_REFERENCE, options, out, archive);
             return new Side[]{actualSide, referenceSide};
         } catch (PartitionWriteFailure e) {
             throw new IOException("cannot write reconciliation partition: " + e.getCause().getMessage(),
@@ -300,15 +305,23 @@ public final class ShardedReconciler {
         }
     }
 
-    private static Side streamSide(AmountRows rows, byte side, Options options, DataOutputStream[] out)
+    private static Side streamSide(AmountRows rows, byte side, Options options, DataOutputStream[] out, boolean archive)
             throws IOException {
         long[] count = {0L};
         BigInteger[] total = {BigInteger.ZERO};
+        MessageDigest rowDigest = archive && !(rows instanceof CsvAmountRows) ? Digests.sha256() : null;
+        ByteBuffer rowHeader = rowDigest == null ? null : ByteBuffer.allocate(Integer.BYTES + Long.BYTES);
         rows.stream((coordinate, amount) -> {
             byte[] key = coordinate.getBytes(StandardCharsets.UTF_8);
             if (key.length > MAX_KEY_BYTES) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE,
                         "coordinate longer than " + MAX_KEY_BYTES + " bytes: " + coordinate);
+            }
+            if (rowDigest != null) {
+                rowHeader.clear();
+                rowHeader.putInt(key.length).putLong(amount);
+                rowDigest.update(rowHeader.array());
+                rowDigest.update(key);
             }
             int shard = (int) Long.remainderUnsigned(hash(key), options.shards());
             try {
@@ -323,7 +336,10 @@ public final class ShardedReconciler {
             count[0]++;
             total[0] = total[0].add(BigInteger.valueOf(amount));
         });
-        return new Side(count[0], total[0], rows.digest());
+        String sourceDigest = rows.digest();
+        return sourceDigest == null && rowDigest != null
+                ? new Side(count[0], total[0], HexFormat.of().formatHex(rowDigest.digest()), true)
+                : new Side(count[0], total[0], sourceDigest, false);
     }
 
     /** Unchecked carrier so the streaming lambda can report an I/O failure without declaring one. */
@@ -361,10 +377,14 @@ public final class ShardedReconciler {
 
     private record Comparison(long matched, long differed, long missing, long extra,
                               long actualDuplicates, long referenceDuplicates,
-                              List<Account> accounts, List<Difference> top) {
+                              List<Account> accounts, List<Difference> top, String differencesSha256) {
+
+        String status() {
+            return differed == 0 && missing == 0 && extra == 0 ? "MATCH" : "DIFFERENCES";
+        }
     }
 
-    private static Comparison comparePartitions(Path scratch, Options options, Path differencesFile)
+    private static Comparison comparePartitions(Path scratch, Options options, Path differencesFile, boolean archive)
             throws IOException {
         int accountIndex = options.dimensions().indexOf("account");
         BigInteger tolerance = BigInteger.valueOf(options.tolerance());
@@ -383,10 +403,10 @@ public final class ShardedReconciler {
                         top, writer);
             }
         }
-        mergeInCoordinateOrder(partitionDiffs, differencesFile);
+        String differencesSha256 = mergeInCoordinateOrder(partitionDiffs, differencesFile, archive);
 
         return new Comparison(totals.matched, totals.differed, totals.missing, totals.extra,
-                totals.actualDuplicates, totals.referenceDuplicates, totals.accounts(), top.ordered());
+                totals.actualDuplicates, totals.referenceDuplicates, totals.accounts(), top.ordered(), differencesSha256);
     }
 
     private static void comparePartition(Path partFile, Options options, int accountIndex, BigInteger tolerance,
@@ -469,13 +489,15 @@ public final class ShardedReconciler {
      * <p>A k-way merge, not a load: the point of this class is that the difference list can be larger than
      * memory too. Each input is already sorted, so a heap of cursors produces the global order.
      */
-    private static void mergeInCoordinateOrder(List<Path> parts, Path out) throws IOException {
+    private static String mergeInCoordinateOrder(List<Path> parts, Path out, boolean archive) throws IOException {
         record Cursor(StreamingCsvReader reader, String[] fields) {
         }
         PriorityQueue<Cursor> heap = new PriorityQueue<>(
                 (a, b) -> Utf8Order.compare(a.fields()[2], b.fields()[2]));
         List<StreamingCsvReader> readers = new ArrayList<>(parts.size());
-        try (CsvWriter writer = new CsvWriter(Files.newOutputStream(out), false)) {
+        MessageDigest digest = archive ? Digests.sha256() : null;
+        try (OutputStream output = Files.newOutputStream(out);
+             CsvWriter writer = new CsvWriter(digest == null ? output : new DigestOutputStream(output, digest), false)) {
             writer.withHeader("kind", "account", "coordinate", "reference_amount", "actual_amount",
                     "difference");
             for (Path part : parts) {
@@ -501,6 +523,7 @@ public final class ShardedReconciler {
                 reader.close();
             }
         }
+        return digest == null ? null : HexFormat.of().formatHex(digest.digest());
     }
 
     /** Running totals plus the per-account breakdown a controller actually asks for. */
@@ -685,6 +708,29 @@ public final class ShardedReconciler {
     }
 
     // ---------------------------------------------------------------- publishing
+
+    private static boolean publishReport(Path scratch, Path target, boolean reusable, String differencesSha256)
+            throws IOException {
+        if (!reusable || !Files.exists(target)) {
+            try {
+                publishDirectory(scratch, target);
+                return true;
+            } catch (IOException failure) {
+                if (!reusable || !Files.exists(target)) {
+                    throw failure;
+                }
+                // A parallel comparison may already have published the same requested archive.
+            }
+        }
+        Path summary = target.resolve(SUMMARY_FILE);
+        Path differences = target.resolve(DIFFERENCES_FILE);
+        if (!Files.isRegularFile(summary) || !Files.isRegularFile(differences)
+                || Files.mismatch(summary, scratch.resolve(SUMMARY_FILE)) != -1
+                || !differencesSha256.equals(Digests.sha256Hex(differences))) {
+            throw new IOException("published reconciliation report does not match its evidence: " + target);
+        }
+        return false;
+    }
 
     private static void deletePartitions(Path scratch, int shards) throws IOException {
         for (int i = 0; i < shards; i++) {

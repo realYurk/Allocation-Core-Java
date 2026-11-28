@@ -3,12 +3,16 @@ package io.allocation.kernel.reconcile;
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.io.Digests;
+import io.allocation.kernel.json.Json;
+import io.allocation.kernel.json.JsonValue;
 import io.allocation.kernel.money.Decimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +23,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -245,11 +250,55 @@ class ShardedReconcilerTest {
         String csv = Files.readString(summary.differences(), StandardCharsets.UTF_8);
         assertEquals("kind,account,coordinate,reference_amount,actual_amount,difference\n"
                 + "DIFFERENT,A1,plant=P1 | account=A1,50.00,49.99,-0.01\n", csv);
+        var manifest = (JsonValue.Obj) Json.parse(Files.readString(summary.summaryFile()));
+        assertEquals(new JsonValue.Str("allocation-reconcile/1.0"), manifest.get("schema"));
+        assertEquals(new JsonValue.Str("DIFFERENCES"), manifest.get("status"));
+        assertEquals(new JsonValue.Num("1"), manifest.get("differed"));
+        var options = (JsonValue.Obj) manifest.get("options");
+        assertEquals(new JsonValue.Str("0.00"), options.get("tolerance"));
+        assertEquals(new JsonValue.Str("AGGREGATE"), options.get("duplicate_policy"));
+        var differences = (JsonValue.Obj) manifest.get("differences");
+        assertEquals(new JsonValue.Str(Digests.sha256Hex(summary.differences())), differences.get("sha256"));
+        var actual = (JsonValue.Obj) manifest.get("actual");
+        byte[] coordinate = key("P1", "A1").getBytes(StandardCharsets.UTF_8);
+        byte[] encodedRow = ByteBuffer.allocate(12 + coordinate.length).putInt(coordinate.length).putLong(49_99L)
+                .put(coordinate).array();
+        assertEquals(new JsonValue.Str("row-stream-v1"), actual.get("digest_encoding"));
+        assertEquals(new JsonValue.Str(Digests.sha256Hex(encodedRow)), actual.get("sha256"));
 
         AllocationException e = assertThrows(AllocationException.class, () -> ShardedReconciler.compare(
                 AmountRows.of(rows(row("P1", "A1", 1L))), AmountRows.of(rows(row("P1", "A1", 1L))),
                 ShardedReconciler.Options.of(DIMENSIONS, 2), target));
         assertEquals(ErrorCode.RULE_INVALID, e.code());
+    }
+
+    @Test
+    void versionedReportsDifferentiateAllOptionsAndRejectCorruption() throws IOException {
+        Path reference = directory.resolve("reference.csv");
+        Files.writeString(reference, "plant,account,amount\nP1,A1,50.00\n");
+        Path run = directory.resolve("run");
+        var actual = AmountRows.of(rows(row("P1", "A1", 49_99L)));
+        var options = ShardedReconciler.Options.of(DIMENSIONS, 2);
+        var complete = ShardedReconciler.compareVersioned(actual, new CsvAmountRows(reference, DIMENSIONS, 2),
+                options, run);
+        var compact = ShardedReconciler.compareVersioned(actual, new CsvAmountRows(reference, DIMENSIONS, 2),
+                options.withTop(0), run);
+        assertNotEquals(complete.differences(), compact.differences());
+        assertEquals(-1, Files.mismatch(complete.differences(), compact.differences()));
+        assertEquals(1, complete.top().size());
+        assertTrue(compact.top().isEmpty());
+
+        Files.writeString(complete.differences(), "corrupted report");
+        assertThrows(IOException.class, () -> ShardedReconciler.compareVersioned(actual,
+                new CsvAmountRows(reference, DIMENSIONS, 2), options, run));
+        assertEquals("corrupted report", Files.readString(complete.differences()));
+        Files.writeString(compact.summaryFile(), "{}");
+        assertThrows(IOException.class, () -> ShardedReconciler.compareVersioned(actual,
+                new CsvAmountRows(reference, DIMENSIONS, 2), options.withTop(0), run));
+        assertEquals("{}", Files.readString(compact.summaryFile()));
+        try (var entries = Files.list(run)) {
+            assertEquals(2, entries.count(), "failed replays must clean their staging directories");
+        }
     }
 
     @Test
@@ -260,6 +309,7 @@ class ShardedReconcilerTest {
 
         assertEquals("MATCH", summary.status());
         assertEquals(null, summary.differences());
+        assertEquals(null, summary.summaryFile());
     }
 
     @Test

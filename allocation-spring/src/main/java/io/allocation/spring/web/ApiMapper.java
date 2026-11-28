@@ -184,7 +184,8 @@ public final class ApiMapper {
         }
         return new Api.ReconcileResponse(summary.status(), summary.matched(), summary.differed(),
                 summary.missing(), summary.extra(), summary.actualTotal(), summary.referenceTotal(),
-                summary.referenceSha256(), top, outcome.differencesPath());
+                summary.referenceSha256(), top, outcome.differencesPath(),
+                summary.summaryFile() == null ? null : summary.summaryFile().toString());
     }
 
     // ---------------------------------------------------------------- helpers

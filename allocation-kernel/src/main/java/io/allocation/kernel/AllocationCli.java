@@ -300,6 +300,7 @@ public final class AllocationCli {
         out.println("actual_sha256=" + summary.actualSha256());
         out.println("reference_sha256=" + summary.referenceSha256());
         out.println("shards=" + summary.shards() + " report=" + summary.differences());
+        out.println("summary=" + summary.summaryFile());
         for (ShardedReconciler.Account account : summary.accounts()) {
             out.println("  account " + account.account() + ": different=" + account.differed()
                     + " missing=" + account.missing() + " extra=" + account.extra());

@@ -222,6 +222,9 @@ class AllocationCliReconcileTest {
         assertTrue(result.out().contains("matched=2"), result.out());
         assertEquals("kind,account,coordinate,reference_amount,actual_amount,difference\n",
                 Files.readString(report.resolve("differences.csv"), StandardCharsets.UTF_8));
+        String manifest = Files.readString(report.resolve("summary.json"), StandardCharsets.UTF_8);
+        assertTrue(manifest.contains("\"status\": \"MATCH\""));
+        assertTrue(manifest.contains("\"digest_encoding\":\"source-bytes\""));
     }
 
     @Test

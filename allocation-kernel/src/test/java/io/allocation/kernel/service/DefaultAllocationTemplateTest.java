@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -737,11 +738,34 @@ class DefaultAllocationTemplateTest {
             var a = first.get();
             var b = second.get();
             assertEquals(a.differencesPath(), b.differencesPath());
+            assertEquals(a.summary().summaryFile(), b.summary().summaryFile());
             assertEquals(a.summary().referenceSha256(), b.summary().referenceSha256());
             assertEquals(1, a.summary().differed());
             assertEquals(1, b.summary().differed());
             assertEquals(2, Files.readAllLines(Path.of(a.differencesPath())).size());
+            byte[] manifest = Files.readAllBytes(a.summary().summaryFile());
+            assertEquals(a.differencesPath(), template.reconcile(command).differencesPath());
+            assertArrayEquals(manifest, Files.readAllBytes(a.summary().summaryFile()));
         }
+    }
+
+    @Test
+    void newArchivesDoNotReplaceOldVersionedReports() throws IOException {
+        var submitted = template.submit(RunCommand.builder().ruleCode("rule")
+                .source(new AmountSource.Csv(directory)).build());
+        template.await(submitted.runId(), Duration.ofSeconds(10));
+        Path reference = directory.resolve("reference.csv");
+        Files.writeString(reference, "plant,account,amount\nP1,A1,50.00\nP1,A2,50.00\n");
+        Path oldReport = directory.resolve("work/reconcile").resolve(submitted.runId())
+                .resolve("v2-" + Digests.sha256Hex(reference) + "-t0-AGGREGATE");
+        Files.createDirectories(oldReport);
+        Path legacyDifferenceFile = oldReport.resolve("differences.csv");
+        Files.writeString(legacyDifferenceFile, "old report\n");
+
+        var outcome = template.reconcile(new ReconcileCommand(submitted.runId(), reference, null, null));
+        assertTrue(outcome.summary().summaryFile().getParent().getFileName().toString().startsWith("v3-"));
+        assertTrue(Files.isRegularFile(outcome.summary().summaryFile()));
+        assertEquals("old report\n", Files.readString(legacyDifferenceFile));
     }
 
     @Test

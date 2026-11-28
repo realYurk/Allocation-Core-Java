@@ -313,6 +313,7 @@ class AllocationControllerTest {
                 .andExpect(jsonPath("$.data.matched").value(1))
                 .andExpect(jsonPath("$.data.amountDiffered").value(1))
                 .andExpect(jsonPath("$.data.referenceSha256").isNotEmpty())
+                .andExpect(jsonPath("$.data.summaryFile").value(org.hamcrest.Matchers.endsWith("summary.json")))
                 .andExpect(jsonPath("$.data.differenceFile").value(
                         org.hamcrest.Matchers.allOf(
                                 org.hamcrest.Matchers.containsString(runId),

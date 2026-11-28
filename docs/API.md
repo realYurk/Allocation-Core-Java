@@ -286,11 +286,15 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 
 ```json
 { "status":"DIFFERENCES", "matched": 999987, "amountDiffered": 8, "missing": 3, "extra": 2,
-  "differenceFile": "/var/allocation/reconcile/01J9/v2-<referenceSha256>-t0-AGGREGATE/differences.csv" }
+  "differenceFile": "/var/allocation/reconcile/01J9/v3-<referenceSha256>-<optionsSha256>/differences.csv",
+  "summaryFile": "/var/allocation/reconcile/01J9/v3-<referenceSha256>-<optionsSha256>/summary.json" }
 ```
 
-报告由运行 ID、完整参考 SHA-256、最小单位容差和重复策略确定。同一口径重复对账返回同一个文件路径，
-参考文件或口径改变会独立发布。哈希对应实际参与对账的字节。
+报告由运行 ID、完整参考 SHA-256 和全部对账选项的 SHA-256 确定。参考文件或选项改变时生成独立报告。
+同一口径重复对账仍执行核对，已有摘要及差异文件验证通过后返回原目录。新目录使用 `v3` 前缀，旧报告仍可通过原路径读取。
+
+`summary.json` 和 `differences.csv` 一同发布。摘要 schema 为 `allocation-reconcile/1.0`，包含维度顺序、精度、容差、重复策略、分片数、摘要条数上限、两侧输入和差异统计。校验 `differences.sha256` 可确认归档中的 CSV 字节。
+输入的 `source-bytes` 摘要直接针对读取的源文件。JDBC 等非文件输入的 `row-stream-v1` 摘要按读取顺序连接每行的 4 字节坐标字节数、8 字节有符号金额最小单位值和 UTF-8 规范坐标。整数使用大端序。流式 CLI 的对账目录也包含这两个文件。
 
 服务层的对账走的是**分片流式实现**（结果分页读库、参考文件流式读、磁盘分片比较），不是内存版：千万行
 的 run 在服务里也能对，不需要先把结果集读成一个 List。
@@ -373,10 +377,8 @@ MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3
 现有 PostgreSQL 库另需执行 [长坐标索引迁移](../ddl/migrations/003-postgres-long-coordinates.sql)。
 它在同一事务内创建新索引并移除旧索引，保留所有明细。用包含分摊表的 schema 作为搜索路径，按账本大小安排写入维护窗口。
 
-四张表：`allocation_run` / `allocation_pool` / `allocation_line` / `allocation_result`。对账结果**不落表**：
-它是 `ReconcileOutcome`（一个计数摘要）和一份 `differences.csv`，因为对账的产物是一份要给人看、要归档的
-差异文件，不是一行可查询的状态。曾经有一张 `allocation_reconcile` 表（D-033）和一张 `allocation_rule` 表
-（D-037），都没有任何代码写它——一张永远没有行的表比没有这张表更糟，它会让宿主在它上面建报表。
+四张表为 `allocation_run`、`allocation_pool`、`allocation_line` 和 `allocation_result`。
+对账结果通过 `ReconcileOutcome` 返回，`summary.json` 和 `differences.csv` 可用于离线核验及归档。
 
 `allocation_result` 存的是最终答案（一条终端输出行），`allocation_line` 存的是它怎么来的
 （每条分配决策的权重、分母、份额）。前者供分页查询，后者供 `explain` 与审计。两者都按 `seq` 升序，

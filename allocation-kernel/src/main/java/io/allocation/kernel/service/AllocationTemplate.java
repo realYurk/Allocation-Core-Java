@@ -58,7 +58,7 @@ public interface AllocationTemplate {
      * Result of a comparison.
      *
      * @param summary         per-coordinate outcome, totals and the SHA-256 of both sides
-     * @param differencesPath where the difference file was written; the file is empty when the sides match
+     * @param differencesPath where the difference file was written; it contains only the header on a match
      */
     record ReconcileOutcome(ShardedReconciler.Summary summary, String differencesPath) {
     }

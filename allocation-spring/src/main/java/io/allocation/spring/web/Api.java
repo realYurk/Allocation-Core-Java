@@ -123,7 +123,15 @@ public final class Api {
     /** Outcome of a comparison. */
     public record ReconcileResponse(String status, long matched, long amountDiffered, long missing, long extra,
                                     String actualTotal, String referenceTotal, String referenceSha256,
-                                    List<DifferenceResponse> top, String differenceFile) {
+                                    List<DifferenceResponse> top, String differenceFile,
+                                    @JsonInclude(JsonInclude.Include.NON_NULL) String summaryFile) {
+
+        public ReconcileResponse(String status, long matched, long amountDiffered, long missing, long extra,
+                                 String actualTotal, String referenceTotal, String referenceSha256,
+                                 List<DifferenceResponse> top, String differenceFile) {
+            this(status, matched, amountDiffered, missing, extra, actualTotal, referenceTotal, referenceSha256,
+                    top, differenceFile, null);
+        }
     }
 
     // ---------------------------------------------------------------- cancel
