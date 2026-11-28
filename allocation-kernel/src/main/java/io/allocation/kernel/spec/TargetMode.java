@@ -9,5 +9,7 @@ public enum TargetMode {
     /** Take the member from the driver row, restricted to an include list. */
     INCLUDE,
     /** Take the member from the driver row, restricted by include and exclude lists. */
-    INCLUDE_EXCLUDE
+    INCLUDE_EXCLUDE,
+    /** Take the member from the driver row. Eligibility may be limited with driver filters. */
+    DRIVER
 }

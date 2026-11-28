@@ -201,13 +201,14 @@ public final class SpecCodec {
                 mode = TargetMode.valueOf(modeText);
             } catch (IllegalArgumentException e) {
                 throw new JsonException(here + ".mode: unknown mode " + modeText
-                        + " (expected SOURCE, ELEMENT, INCLUDE or INCLUDE_EXCLUDE)");
+                        + " (expected SOURCE, ELEMENT, INCLUDE, INCLUDE_EXCLUDE or DRIVER)");
             }
             List<String> include = f.optStringList("include");
             List<String> exclude = f.optStringList("exclude");
             String value = f.optString("value");
+            boolean requireDriver = Boolean.TRUE.equals(f.optBoolean("require_driver"));
             f.done();
-            out.put(entry.getKey(), new TargetSpec(mode, include, exclude, value));
+            out.put(entry.getKey(), new TargetSpec(mode, include, exclude, value, requireDriver));
         }
         return out;
     }
@@ -355,6 +356,9 @@ public final class SpecCodec {
         }
         if (target.value() != null) {
             fields.put("value", new JsonValue.Str(target.value()));
+        }
+        if (target.requireDriver()) {
+            fields.put("require_driver", new JsonValue.Bool(true));
         }
         return new JsonValue.Obj(fields);
     }

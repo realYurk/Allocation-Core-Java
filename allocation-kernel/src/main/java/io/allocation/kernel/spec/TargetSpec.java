@@ -3,11 +3,16 @@ package io.allocation.kernel.spec;
 import java.util.List;
 
 /** Target derivation rule for one dimension. */
-public record TargetSpec(TargetMode mode, List<String> include, List<String> exclude, String value) {
+public record TargetSpec(TargetMode mode, List<String> include, List<String> exclude, String value,
+                         boolean requireDriver) {
 
     public TargetSpec {
         include = include == null ? List.of() : List.copyOf(include);
         exclude = exclude == null ? List.of() : List.copyOf(exclude);
+    }
+
+    public TargetSpec(TargetMode mode, List<String> include, List<String> exclude, String value) {
+        this(mode, include, exclude, value, false);
     }
 
     public static TargetSpec source() {
@@ -24,6 +29,6 @@ public record TargetSpec(TargetMode mode, List<String> include, List<String> exc
 
     /** True when this dimension takes the target member from the driver row. */
     public boolean isDriverDerived() {
-        return mode == TargetMode.INCLUDE || mode == TargetMode.INCLUDE_EXCLUDE;
+        return mode == TargetMode.INCLUDE || mode == TargetMode.INCLUDE_EXCLUDE || mode == TargetMode.DRIVER;
     }
 }

@@ -22,7 +22,15 @@ public interface RunSink {
     /** One allocation decision: how much of a pool went to one target, and why. */
     record LedgerLine(String stage, String rule, String pool, String target, String targetRowId,
                       long poolAmount, long shareAmount, long driverWeight, long driverDenominator,
-                      long allocatedAmount) {
+                      long allocatedAmount, int settlementOrder) {
+
+        /** Creates a historical ledger line for which the complete settlement order is unavailable. */
+        public LedgerLine(String stage, String rule, String pool, String target, String targetRowId,
+                          long poolAmount, long shareAmount, long driverWeight, long driverDenominator,
+                          long allocatedAmount) {
+            this(stage, rule, pool, target, targetRowId, poolAmount, shareAmount, driverWeight, driverDenominator,
+                    allocatedAmount, 0);
+        }
     }
 
     /** One source row entering a pool, before allocation. */
@@ -49,6 +57,11 @@ public interface RunSink {
     void result(ResultLine line);
 
     void ledger(LedgerLine line);
+
+    /** Whether the sink needs the full candidate ranking on ledger lines. */
+    default boolean wantsSettlementOrder() {
+        return false;
+    }
 
     void membership(MembershipLine line);
 

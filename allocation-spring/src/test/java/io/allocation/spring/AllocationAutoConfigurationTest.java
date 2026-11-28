@@ -2,21 +2,29 @@ package io.allocation.spring;
 
 import io.allocation.kernel.service.AllocationTemplate;
 import io.allocation.kernel.service.InMemoryRunRepository;
+import io.allocation.kernel.service.JdbcRunRepository;
 import io.allocation.kernel.service.RunRepository;
 import io.allocation.spring.web.AllocationController;
 import io.allocation.spring.web.AllocationExceptionHandler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockMakers;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import javax.sql.DataSource;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.withSettings;
 
 /**
  * What the starter actually puts in a context.
@@ -61,6 +69,43 @@ class AllocationAutoConfigurationTest {
             assertEquals(io.allocation.kernel.exec.Executor.Options.DEFAULT_MAX_ROWS_IN_MEMORY,
                     properties.getMaxRowsInMemory());
         });
+    }
+
+    @Test
+    void usesASoleOrPrimaryDataSourceAndAllowsAnExplicitSelection() {
+        DataSource primary = dataSourceStub();
+        DataSource allocation = dataSourceStub();
+        var one = runner.withBean("mainDataSource", DataSource.class, () -> primary, b -> b.setPrimary(true));
+        one.run(context -> assertDataSource(primary, context.getBean(RunRepository.class)));
+        var two = one.withBean("allocationDataSource", DataSource.class, () -> allocation);
+        two.run(context -> assertDataSource(primary, context.getBean(RunRepository.class)));
+        two.withPropertyValues("allocation.storage=jdbc", "allocation.data-source-bean-name=allocationDataSource")
+                .run(context -> assertDataSource(allocation, context.getBean(RunRepository.class)));
+    }
+
+    @Test
+    void requiresAnUnambiguousDataSourceUnlessMemoryOrACustomRepositoryIsExplicit() {
+        runner.withPropertyValues("allocation.storage=jdbc").run(context ->
+                assertTrue(context.getStartupFailure().getMessage().contains("requires a DataSource bean")));
+
+        var two = runner.withBean("first", DataSource.class, AllocationAutoConfigurationTest::dataSourceStub)
+                .withBean("second", DataSource.class, AllocationAutoConfigurationTest::dataSourceStub);
+        two.run(context ->
+                assertTrue(context.getStartupFailure().getMessage().contains("allocation.data-source-bean-name")));
+        two.withPropertyValues("allocation.storage=memory")
+                .run(context -> assertInstanceOf(InMemoryRunRepository.class, context.getBean(RunRepository.class)));
+        var custom = new InMemoryRunRepository();
+        two.withBean(RunRepository.class, () -> custom)
+                .run(context -> assertSame(custom, context.getBean(RunRepository.class)));
+    }
+
+    private static void assertDataSource(DataSource selected, RunRepository repository) {
+        assertInstanceOf(JdbcRunRepository.class, repository);
+        assertSame(selected, ReflectionTestUtils.getField(repository, "dataSource"));
+    }
+
+    private static DataSource dataSourceStub() {
+        return mock(DataSource.class, withSettings().mockMaker(MockMakers.PROXY));
     }
 
     @Test

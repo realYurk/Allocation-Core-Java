@@ -1,9 +1,6 @@
 package io.allocation.kernel.service;
 
-import io.allocation.kernel.exec.RunSink;
 import io.allocation.kernel.reconcile.AmountRows;
-
-import java.util.List;
 
 /**
  * Streams a published run's results into a comparison, one database page at a time.
@@ -13,8 +10,7 @@ import java.util.List;
  * fail for a reason that has nothing to do with reconciliation. Paging keeps the caller's heap flat and
  * gives the database a query it can answer from an index instead of a full sort.
  *
- * <p>Pages are read by offset rather than by cursor because the results table is keyed
- * {@code (run_id, seq)} and the run is immutable once published, so an offset scan cannot drift.
+ * <p>The repository owns the paging cursor because a stored sequence can have gaps.
  */
 final class RepositoryAmountRows implements AmountRows {
 
@@ -31,17 +27,7 @@ final class RepositoryAmountRows implements AmountRows {
 
     @Override
     public void stream(RowConsumer consumer) {
-        long offset = 0;
-        while (true) {
-            List<RunSink.ResultLine> page = repository.results(runId, offset, PAGE_SIZE);
-            for (RunSink.ResultLine line : page) {
-                consumer.accept(line.coord().key(), line.amount());
-            }
-            if (page.size() < PAGE_SIZE) {
-                return;
-            }
-            offset += page.size();
-        }
+        repository.scanResults(runId, PAGE_SIZE, line -> consumer.accept(line.coord().key(), line.amount()));
     }
 
     @Override

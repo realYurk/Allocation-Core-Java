@@ -161,6 +161,7 @@ public final class Executor {
     private final Plan plan;
     private final AllocationInput input;
     private final RunSink sink;
+    private final boolean captureSettlementOrder;
     private final Options options;
     private final AllocationSpec spec;
     private final String[] dimensionNames;
@@ -193,6 +194,7 @@ public final class Executor {
         this.progress = progress == null ? Progress.none() : progress;
         this.input = input;
         this.sink = sink;
+        this.captureSettlementOrder = sink.wantsSettlementOrder();
         this.options = options;
         this.spec = plan.spec();
         this.dimensionNames = spec.dimensions().toArray(new String[0]);
@@ -435,7 +437,8 @@ public final class Executor {
 
         forEachPool(stage.id(), keys, key -> {
             PoolBucket bucket = groups.get(key);
-            return PoolAllocator.allocate(stage, spec, dimensionNames, key, bucket.coord, bucket.total, contexts);
+            return PoolAllocator.allocate(stage, spec, dimensionNames, key, bucket.coord, bucket.total,
+                    contexts, captureSettlementOrder);
         }, (key, outcome) -> {
             for (Row row : outcome.outputs()) {
                 emitter.emit(row);
@@ -496,7 +499,7 @@ public final class Executor {
         int derivedCount = 0;
         for (int i = 0; i < dimensionNames.length; i++) {
             TargetSpec target = stage.target().get(dimensionNames[i]);
-            if (target != null && target.isDriverDerived()) {
+            if (target != null && target.isDriverDerived() && !target.include().isEmpty()) {
                 derived[derivedCount++] = i;
             }
         }

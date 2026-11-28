@@ -37,7 +37,7 @@ public record Preview(List<AllocatedLine> lines, Conservation conservation, List
      * @param poolAmount    the pool the coordinate was allocated from
      * @param weight        driver weight for this target, scaled by 10<sup>6</sup>
      * @param denominator   sum of driver weights in the pool, scaled by 10<sup>6</sup>
-     * @param remainderRank position in the settlement order, {@code 0} first in line
+     * @param remainderRank position in the settlement order, {@code 0} first in line and {@code -1} unknown
      * @param gotResidual   whether the amount includes a residual unit
      */
     public record ShareTrace(Money poolAmount, long weight, long denominator, int remainderRank,

@@ -16,7 +16,6 @@ import io.allocation.kernel.money.Apportion;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.plan.Plan;
 import io.allocation.kernel.plan.Planner;
-import io.allocation.kernel.reconcile.AmountRows;
 import io.allocation.kernel.reconcile.CsvAmountRows;
 import io.allocation.kernel.reconcile.ShardedReconciler;
 import io.allocation.kernel.spec.AllocationRule;
@@ -29,7 +28,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.time.Duration;
@@ -140,16 +138,8 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         MemorySink sink = command.explain() ? MemorySink.full() : MemorySink.resultsOnly();
         RunSummary summary = Executor.execute(plan, rule.sha256(), input, sink, new Executor.Options(1, false));
 
-        Map<String, Decision> decisions = command.explain()
-                ? decisions(spec, sink.ledger()) : Map.of();
-        List<Preview.AllocatedLine> lines = new ArrayList<>(sink.results().size());
-        for (RunSink.ResultLine line : sink.results()) {
-            Decision decision = decisions.get(traceKey(line));
-            lines.add(new Preview.AllocatedLine(coord(line, spec.dimensions()), new Money(line.amount(), spec.precision()),
-                    decision == null ? null : new Preview.ShareTrace(new Money(decision.line().poolAmount(), spec.precision()),
-                            decision.line().driverWeight(), decision.line().driverDenominator(),
-                            decision.rank(), decision.gotResidual())));
-        }
+        var decisions = command.explain() ? decisions(sink.ledger()) : Map.<TraceKey, RunSink.LedgerLine>of();
+        List<Preview.AllocatedLine> lines = allocatedLines(spec, sink.results(), decisions);
         return new Preview(lines, new Preview.Conservation(new Money(summary.inputAmount(), spec.precision()),
                 new Money(summary.outputAmount(), spec.precision()), summary.passed()), sink.warnings());
     }
@@ -317,21 +307,21 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
             throw new AllocationException(ErrorCode.RULE_INVALID, "page and size must be at least 1");
         }
         AllocationSpec spec = specOf(record);
-        List<RunSink.ResultLine> rows = repository.results(runId, (page - 1) * size, size);
-        Map<String, Decision> decisions = decisionsFor(spec, runId, rows);
-        List<Preview.AllocatedLine> lines = new ArrayList<>();
+        long offset = (page - 1L) * size;
+        int total = repository.resultCount(runId);
+        List<RunSink.ResultLine> rows = offset >= total ? List.of() : repository.resultsAtOffset(runId, offset, size);
+        Set<String> targets = new LinkedHashSet<>();
         for (RunSink.ResultLine line : rows) {
-            Decision decision = decisions.get(traceKey(line));
-            lines.add(new Preview.AllocatedLine(coord(line, spec.dimensions()), new Money(line.amount(), spec.precision()),
-                    decision == null ? null : new Preview.ShareTrace(new Money(decision.line().poolAmount(), spec.precision()),
-                            decision.line().driverWeight(), decision.line().driverDenominator(),
-                            decision.rank(), decision.gotResidual())));
+            targets.add(line.coord().key());
         }
+        var decisions = targets.isEmpty() ? Map.<TraceKey, RunSink.LedgerLine>of()
+                : decisions(repository.linesForTargets(runId, targets));
+        List<Preview.AllocatedLine> lines = allocatedLines(spec, rows, decisions);
         return new RunResult(runId, record.status(), lines, new Preview.Conservation(
                 new Money(record.inputAmount(), spec.precision()),
                 new Money(record.outputAmount(), spec.precision()),
                 record.inputAmount() == record.outputAmount()),
-                page, size, repository.resultCount(runId));
+                page, size, total);
     }
 
     @Override
@@ -348,14 +338,13 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         }
         String key = new Coord(members).key();
         List<Explain.Step> steps = new ArrayList<>();
-        for (Decision decision : decisionsForTargets(spec, runId, Set.of(key)).values()) {
-            RunSink.LedgerLine line = decision.line();
+        for (RunSink.LedgerLine line : repository.linesForTargets(runId, Set.of(key))) {
             if (!line.target().equals(key)) {
                 continue;
             }
             steps.add(new Explain.Step(line.stage(), line.rule(), line.pool(),
                     new Money(line.poolAmount(), spec.precision()), new Money(line.shareAmount(), spec.precision()),
-                    line.driverWeight(), line.driverDenominator(), decision.rank(), decision.gotResidual(),
+                    line.driverWeight(), line.driverDenominator(), remainderRank(line), gotResidual(line),
                     new Money(line.allocatedAmount(), spec.precision())));
         }
         return new Explain(runId, coord, record.ruleSha256(), steps);
@@ -370,26 +359,12 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 .withTolerance(tolerance)
                 .withDuplicates(command.duplicates());
 
-        // A report is named by what was compared: the run plus the digest of the reference bytes. Both
-        // sides are immutable, so the same pair can only ever produce the same file — publishing it twice
-        // would overwrite evidence with a copy of itself. Naming by digest also keeps two comparisons of
-        // the same run against two different references from colliding.
-        Path target;
+        Path runReports = workingDirectory.resolve("reconcile").resolve(command.runId());
         try {
-            target = workingDirectory.resolve("reconcile").resolve(command.runId())
-                    .resolve(Digests.sha256Hex(command.reference()).substring(0, 16));
-        } catch (IOException e) {
-            throw new AllocationException(ErrorCode.INTERNAL,
-                    "cannot read reference " + command.reference(), e);
-        }
-        try {
-            Files.createDirectories(target.getParent());
-            AmountRows actual = new RepositoryAmountRows(repository, command.runId());
-            AmountRows reference = new CsvAmountRows(command.reference(), spec.dimensions(), spec.precision());
-            ShardedReconciler.Summary summary = Files.exists(target)
-                    ? ShardedReconciler.compare(actual, reference, options)
-                    : ShardedReconciler.compare(actual, reference, options, target);
-            return new ReconcileOutcome(summary, target.resolve(ShardedReconciler.DIFFERENCES_FILE).toString());
+            var actual = new RepositoryAmountRows(repository, command.runId());
+            var reference = new CsvAmountRows(command.reference(), spec.dimensions(), spec.precision());
+            var summary = ShardedReconciler.compareVersioned(actual, reference, options, runReports);
+            return new ReconcileOutcome(summary, summary.differences().toString());
         } catch (IOException e) {
             throw new AllocationException(ErrorCode.INTERNAL,
                     "cannot reconcile run " + command.runId() + " against " + command.reference(), e);
@@ -623,96 +598,41 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
     // ---------------------------------------------------------------- explanation
 
-    /**
-     * One recorded allocation decision plus its place in the settlement order.
-     *
-     * <p>The rank is recomputed from the recorded weights rather than stored, because the stored ledger
-     * is a frozen file format shared with the reference implementation. Recomputing it with
-     * {@link Apportion#settlementOrder} keeps a single copy of the tie-break policy.
-     */
-    private record Decision(RunSink.LedgerLine line, int rank, boolean gotResidual) {
+    private record TraceKey(String stage, String target, String rowId) {
     }
 
-    /**
-     * The decisions behind one page of results, read pool by pool instead of run by run.
-     *
-     * <p>This used to read the whole ledger for every page. For the run sizes this engine is built for
-     * that is not slow, it is fatal: a million-row run would materialise a million ledger objects —
-     * hundreds of megabytes — to explain ten lines, on every request.
-     *
-     * <p>Two reads, both bounded. The first fetches the page's own lines, which says which pools are
-     * involved; the second fetches those pools whole, because a target's remainder rank is a property of
-     * its pool and cannot be recomputed from one line. The bound is therefore "page size x targets per
-     * pool", never "size of the run".
-     */
-    private Map<String, Decision> decisionsFor(AllocationSpec spec, String runId, List<RunSink.ResultLine> page) {
-        if (page.isEmpty()) {
-            return Map.of();
-        }
-        Set<String> targets = new LinkedHashSet<>();
-        for (RunSink.ResultLine line : page) {
-            targets.add(line.coord().key());
-        }
-        return decisionsForTargets(spec, runId, targets);
-    }
-
-    private Map<String, Decision> decisionsForTargets(AllocationSpec spec, String runId, Set<String> targets) {
-        List<RunSink.LedgerLine> own = repository.linesForTargets(runId, targets);
-        if (own.isEmpty()) {
-            return Map.of();
-        }
-        Set<PoolRef> pools = new LinkedHashSet<>();
-        for (RunSink.LedgerLine line : own) {
-            pools.add(new PoolRef(line.stage(), line.rule(), line.pool()));
-        }
-        List<RunSink.LedgerLine> whole = new ArrayList<>();
-        for (PoolRef pool : pools) {
-            whole.addAll(repository.linesForPool(runId, pool.stage(), pool.rule(), pool.pool()));
-        }
-        return decisions(spec, whole);
-    }
-
-    /** One pool's ledger group: the unit that has to be read together to rank its targets. */
-    private record PoolRef(String stage, String rule, String pool) {
-    }
-
-    private static String traceKey(RunSink.ResultLine line) {
-        return line.stage() + '\u0000' + line.coord().key() + '\u0000' + line.rowId();
-    }
-
-    private static Map<String, Decision> decisions(AllocationSpec spec, List<RunSink.LedgerLine> ledger) {
-        Map<String, Boolean> signed = new HashMap<>();
-        for (StageSpec stage : spec.stages()) {
-            for (var rule : stage.allocations()) {
-                signed.put(stage.id() + '\u0000' + rule.id(), rule.allowsSigned());
-            }
-        }
-        Map<String, List<RunSink.LedgerLine>> groups = new LinkedHashMap<>();
+    private static Map<TraceKey, RunSink.LedgerLine> decisions(List<RunSink.LedgerLine> ledger) {
+        Map<TraceKey, RunSink.LedgerLine> decisions = new HashMap<>();
         for (RunSink.LedgerLine line : ledger) {
-            groups.computeIfAbsent(line.stage() + '\u0000' + line.rule() + '\u0000' + line.pool(),
-                    key -> new ArrayList<>()).add(line);
+            decisions.put(new TraceKey(line.stage(), line.target(), line.targetRowId()), line);
         }
-        Map<String, Decision> out = new HashMap<>();
-        for (List<RunSink.LedgerLine> group : groups.values()) {
-            int n = group.size();
-            long[] weights = new long[n];
-            String[] identities = new String[n];
-            for (int i = 0; i < n; i++) {
-                weights[i] = group.get(i).driverWeight();
-                identities[i] = group.get(i).target();
-            }
-            boolean allowSigned = signed.getOrDefault(group.get(0).stage() + '\u0000' + group.get(0).rule(), false);
-            Apportion.Settlement settlement = Apportion.settlement(
-                    group.get(0).shareAmount(), weights, identities, allowSigned);
-            int[] rank = settlement.rank();
-            long magnitude = settlement.residual() < 0 ? -settlement.residual() : settlement.residual();
-            for (int i = 0; i < n; i++) {
-                RunSink.LedgerLine line = group.get(i);
-                out.put(line.stage() + '\u0000' + line.target() + '\u0000' + line.targetRowId(),
-                        new Decision(line, rank[i], rank[i] < magnitude));
-            }
+        return decisions;
+    }
+
+    private static int remainderRank(RunSink.LedgerLine line) {
+        return Math.abs(line.settlementOrder()) - 1;
+    }
+
+    private static boolean gotResidual(RunSink.LedgerLine line) {
+        return line.settlementOrder() == 0
+                ? Apportion.receivedResidual(line.shareAmount(), line.driverWeight(), line.driverDenominator(),
+                        line.allocatedAmount())
+                : line.settlementOrder() < 0;
+    }
+
+    private static List<Preview.AllocatedLine> allocatedLines(AllocationSpec spec, List<RunSink.ResultLine> rows,
+                                                              Map<TraceKey, RunSink.LedgerLine> decisions) {
+        List<Preview.AllocatedLine> lines = new ArrayList<>(rows.size());
+        for (RunSink.ResultLine row : rows) {
+            RunSink.LedgerLine line = decisions.isEmpty() ? null
+                    : decisions.get(new TraceKey(row.stage(), row.coord().key(), row.rowId()));
+            Preview.ShareTrace trace = line == null ? null : new Preview.ShareTrace(
+                    new Money(line.poolAmount(), spec.precision()), line.driverWeight(), line.driverDenominator(),
+                    remainderRank(line), gotResidual(line));
+            lines.add(new Preview.AllocatedLine(coord(row, spec.dimensions()), new Money(row.amount(), spec.precision()),
+                    trace));
         }
-        return out;
+        return lines;
     }
 
     private static Map<String, String> coord(RunSink.ResultLine line, List<String> dimensions) {

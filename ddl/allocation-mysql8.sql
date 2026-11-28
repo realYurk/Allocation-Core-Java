@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS allocation_line (
   weight           BIGINT       NOT NULL,
   denominator      BIGINT       NOT NULL,
   allocated_amount BIGINT       NOT NULL,
+  settlement_order INT          NOT NULL DEFAULT 0,
   PRIMARY KEY (run_id, seq),
   KEY idx_line_target (run_id, target_key(255)),
   -- Reading one pool's ledger group is how a result page explains its ranks without reading the run.

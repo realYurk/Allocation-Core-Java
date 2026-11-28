@@ -1,0 +1,4 @@
+company,period,amount,row_id
+ACME,2026-01,100.00,overhead-acme-jan
+ACME,2026-02,0.01,overhead-acme-feb
+NORTH,2026-01,12.50,overhead-north-jan

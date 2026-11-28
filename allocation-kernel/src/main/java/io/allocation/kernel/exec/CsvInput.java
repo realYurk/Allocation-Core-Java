@@ -7,6 +7,8 @@ import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
+import io.allocation.kernel.spec.Grouping;
+import io.allocation.kernel.spec.TargetMode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -84,10 +86,14 @@ public final class CsvInput implements AllocationInput {
             for (int i = 0; i < dimensions.size(); i++) {
                 Integer position = positions.get(dimensions.get(i));
                 if (position == null) {
-                    throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE,
-                            path + " missing dimension " + dimensions.get(i));
+                    if (!isGeneratedDimension(dataset, dimensions.get(i))) {
+                        throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE,
+                                path + " missing dimension " + dimensions.get(i));
+                    }
+                    dimensionPositions[i] = -1;
+                } else {
+                    dimensionPositions[i] = position;
                 }
-                dimensionPositions[i] = position;
             }
             Integer amountPosition = positions.get("amount");
             if (amountPosition == null) {
@@ -97,6 +103,16 @@ public final class CsvInput implements AllocationInput {
             readAmounts(path, reader, dimensions, precision, dimensionPositions, amountPosition, idPosition,
                     consumer);
         });
+    }
+
+    private boolean isGeneratedDimension(String dataset, String dimension) {
+        var consumers = spec.stages().stream()
+                .filter(stage -> stage.inputs().stream().anyMatch(edge -> dataset.equals(edge.from())))
+                .toList();
+        return !consumers.isEmpty() && consumers.stream().allMatch(stage -> stage.allocates()
+                && stage.target(dimension).mode() == TargetMode.DRIVER
+                && stage.source().groupingOf(dimension) == Grouping.TOTAL
+                && !stage.source().filters().containsKey(dimension));
     }
 
     private void readAmounts(Path path, StreamingCsvReader reader, List<String> dimensions, int precision,
@@ -110,6 +126,9 @@ public final class CsvInput implements AllocationInput {
             String[] members = new String[dimensionPositions.length];
             for (int i = 0; i < dimensionPositions.length; i++) {
                 int position = dimensionPositions[i];
+                if (position < 0) {
+                    continue;
+                }
                 if (position >= record.size()) {
                     throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, path + ":" + line + " short row");
                 }

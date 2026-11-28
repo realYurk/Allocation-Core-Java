@@ -47,6 +47,11 @@ public final class MemorySink implements RunSink {
     }
 
     @Override
+    public boolean wantsSettlementOrder() {
+        return retainEvidence;
+    }
+
+    @Override
     public void membership(MembershipLine line) {
         if (retainEvidence) {
             membership.add(line);

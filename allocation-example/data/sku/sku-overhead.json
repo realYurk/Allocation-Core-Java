@@ -1,0 +1,26 @@
+{
+  "schema": "allocation-ir/2.0",
+  "name": "Company SKU overhead",
+  "precision": 2,
+  "dimensions": ["company", "period", "sku"],
+  "immutable_dimensions": ["company", "period"],
+  "datasets": {
+    "amounts": {"costs": "costs.csv"},
+    "drivers": {"sku-weights": "sku-weights.csv"}
+  },
+  "stages": [
+    {
+      "id": "to-sku",
+      "inputs": [{"from": "costs", "share": "1"}],
+      "source": {"grouping": {"company": "AS_IS", "period": "AS_IS", "sku": "TOTAL"}},
+      "target": {
+        "company": {"mode": "SOURCE", "require_driver": true},
+        "period": {"mode": "SOURCE", "require_driver": true},
+        "sku": {"mode": "DRIVER"}
+      },
+      "allocations": [
+        {"id": "by-weight", "share": "1", "driver_dataset": "sku-weights", "weight_field": "weight"}
+      ]
+    }
+  ]
+}

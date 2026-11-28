@@ -15,6 +15,15 @@ import java.nio.file.Path;
 @ConfigurationProperties(prefix = "allocation")
 public class AllocationProperties {
 
+    public enum Storage {
+        AUTO, JDBC, MEMORY
+    }
+
+    private Storage storage = Storage.AUTO;
+
+    /** Optional bean name when the host has multiple data sources. */
+    private String dataSourceBeanName;
+
     /**
      * Where runs write their evidence (difference reports, exported files).
      *
@@ -63,6 +72,22 @@ public class AllocationProperties {
 
     /** Metrics settings, under {@code allocation.metrics}. */
     private final Metrics metrics = new Metrics();
+
+    public Storage getStorage() {
+        return storage;
+    }
+
+    public void setStorage(Storage storage) {
+        this.storage = storage;
+    }
+
+    public String getDataSourceBeanName() {
+        return dataSourceBeanName;
+    }
+
+    public void setDataSourceBeanName(String dataSourceBeanName) {
+        this.dataSourceBeanName = dataSourceBeanName;
+    }
 
     public Path getWorkingDirectory() {
         return workingDirectory;

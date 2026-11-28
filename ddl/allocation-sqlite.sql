@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS allocation_line (
   weight           INTEGER NOT NULL,
   denominator      INTEGER NOT NULL,
   allocated_amount INTEGER NOT NULL,
+  settlement_order INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (run_id, seq)
 );
 

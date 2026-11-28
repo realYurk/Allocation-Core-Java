@@ -32,6 +32,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -603,11 +604,48 @@ class DefaultAllocationTemplateTest {
         Path reference = directory.resolve("reference.csv");
         Files.writeString(reference, "plant,account,amount\nP1,A1,50.00\nP1,A2,49.99\n", StandardCharsets.UTF_8);
 
-        AllocationTemplate.ReconcileOutcome outcome = template.reconcile(ReconcileCommand.builder()
-                .runId(submitted.runId()).reference(reference).tolerance("0.01")
-                .duplicatePolicy(Reconciler.DuplicatePolicy.AGGREGATE).build());
+        var strict = new ReconcileCommand(submitted.runId(), reference, "0", Reconciler.DuplicatePolicy.AGGREGATE);
+        var tolerant = new ReconcileCommand(submitted.runId(), reference, "0.01", Reconciler.DuplicatePolicy.AGGREGATE);
+        var distinct = new ReconcileCommand(submitted.runId(), reference, "0.01", Reconciler.DuplicatePolicy.REJECT);
+        var strictReport = template.reconcile(strict);
+        var tolerantReport = template.reconcile(tolerant);
+        var distinctReport = template.reconcile(distinct);
 
-        assertEquals("MATCH", outcome.summary().status());
+        assertEquals("DIFFERENCES", strictReport.summary().status());
+        assertEquals("MATCH", tolerantReport.summary().status());
+        assertEquals(2, Files.readAllLines(Path.of(strictReport.differencesPath())).size());
+        assertEquals(1, Files.readAllLines(Path.of(tolerantReport.differencesPath())).size());
+        assertNotEquals(strictReport.differencesPath(), tolerantReport.differencesPath());
+        assertNotEquals(distinctReport.differencesPath(), tolerantReport.differencesPath());
+        assertEquals(tolerantReport.differencesPath(), template.reconcile(tolerant).differencesPath());
+    }
+
+    @Test
+    void concurrentComparisonsPublishTheSameCompleteReport() throws Exception {
+        var submitted = template.submit(RunCommand.builder().ruleCode("rule")
+                .source(new AmountSource.Csv(directory)).build());
+        template.await(submitted.runId(), Duration.ofSeconds(10));
+        Path reference = directory.resolve("reference.csv");
+        Files.writeString(reference, "plant,account,amount\nP1,A1,50.00\nP1,A2,49.99\n");
+        var command = new ReconcileCommand(submitted.runId(), reference, null, null);
+
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var gate = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<AllocationTemplate.ReconcileOutcome> compare = () -> {
+                gate.await();
+                return template.reconcile(command);
+            };
+            var first = executor.submit(compare);
+            var second = executor.submit(compare);
+            gate.countDown();
+            var a = first.get();
+            var b = second.get();
+            assertEquals(a.differencesPath(), b.differencesPath());
+            assertEquals(a.summary().referenceSha256(), b.summary().referenceSha256());
+            assertEquals(1, a.summary().differed());
+            assertEquals(1, b.summary().differed());
+            assertEquals(2, Files.readAllLines(Path.of(a.differencesPath())).size());
+        }
     }
 
     @Test

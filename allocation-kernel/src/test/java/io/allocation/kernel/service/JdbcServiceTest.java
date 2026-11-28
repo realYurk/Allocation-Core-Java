@@ -103,6 +103,67 @@ class JdbcServiceTest {
     }
 
     @Test
+    void readsSparseResultSequencesByRowPositionAndReconcilesEveryRowOnce() throws IOException {
+        assertSparseResultPages(directory, repository);
+    }
+
+    static void assertSparseResultPages(Path folder, JdbcRunRepository store) throws IOException {
+        Files.writeString(folder.resolve("rule.json"), RULE);
+        var amounts = new StringBuilder("plant,account,amount\n");
+        var drivers = new StringBuilder("plant,account,weight\n");
+        var reference = new StringBuilder("plant,account,amount\n");
+        for (int i = 10000; i < 13000; i++) {
+            amounts.append("P").append(i).append(",SRC,2.00\n");
+            for (String account : List.of("A1", "A2")) {
+                String key = "P" + i + "," + account;
+                drivers.append(key).append(",1\n");
+                reference.append(key).append(",1.00\n");
+            }
+        }
+        Files.writeString(folder.resolve("amounts.csv"), amounts);
+        Files.writeString(folder.resolve("drivers.csv"), drivers);
+        Path expected = folder.resolve("expected.csv");
+        Files.writeString(expected, reference);
+        try (var engine = new DefaultAllocationTemplate(store, new DirectoryRuleResolver(folder),
+                folder.resolve("work"))) {
+            var run = engine.submit(RunCommand.builder().ruleCode("rule")
+                    .source(new AmountSource.Csv(folder)).build());
+            engine.await(run.runId(), Duration.ofSeconds(30));
+
+            assertEquals("P10000", engine.result(run.runId(), 1, 2).lines().getFirst().coord().get("plant"));
+            assertEquals("P10001", engine.result(run.runId(), 2, 2).lines().getFirst().coord().get("plant"));
+            assertEquals("P12999", engine.result(run.runId(), 3000, 2).lines().getFirst().coord().get("plant"));
+            assertTrue(engine.result(run.runId(), 1_073_741_825, 2).lines().isEmpty());
+            var summary = engine.reconcile(new ReconcileCommand(run.runId(), expected, null, null)).summary();
+            assertEquals("MATCH", summary.status());
+            assertEquals(6_000, summary.actualRows());
+            assertEquals(6_000, summary.matched());
+            assertEquals(0, summary.actualDuplicateRows());
+        }
+    }
+
+    @Test
+    void migratedLedgerKeepsTheAwardButMarksAnUnknownHistoricalRank() throws SQLException, IOException {
+        amounts("P1,SRC,-0.01\n");
+        String runId = submit();
+        var target = Map.of("plant", "P1", "account", "A1");
+        assertEquals(0, template.explain(runId, target).steps().getFirst().remainderRank());
+        assertTrue(template.explain(runId, target).steps().getFirst().gotResidual());
+
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE allocation_line DROP COLUMN settlement_order");
+            Path migration = Path.of("..", "ddl", "migrations", "001-settlement-order.sql");
+            for (String sql : SchemaFixture.statements(Files.readString(migration))) {
+                statement.execute(sql);
+            }
+        }
+        var step = template.explain(runId, target).steps().getFirst();
+        assertEquals(-1, step.remainderRank());
+        assertTrue(step.gotResidual());
+        assertEquals("-0.01", step.allocatedAmount().format());
+    }
+
+    @Test
     void reportsTheRunAsPublishedWithItsPoolEvidence() {
         String runId = submit();
 

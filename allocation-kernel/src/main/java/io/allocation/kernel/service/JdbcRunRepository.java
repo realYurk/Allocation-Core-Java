@@ -96,13 +96,14 @@ public final class JdbcRunRepository implements RunRepository {
 
     private static final String INSERT_LINE = """
             INSERT INTO allocation_line (run_id, seq, stage_id, rule_id, pool_key, target_key, target_row_id,
-                                         pool_amount, share_amount, weight, denominator, allocated_amount)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                         pool_amount, share_amount, weight, denominator, allocated_amount,
+                                         settlement_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final String SELECT_LINE_COLUMNS = """
             SELECT stage_id, rule_id, pool_key, target_key, target_row_id, pool_amount, share_amount,
-                   weight, denominator, allocated_amount
+                   weight, denominator, allocated_amount, settlement_order
               FROM allocation_line
              WHERE run_id = ?
             """;
@@ -124,12 +125,20 @@ public final class JdbcRunRepository implements RunRepository {
             """;
 
     private static final String SELECT_RESULT = """
-            SELECT stage_id, row_id, coordinate, amount
+            SELECT stage_id, row_id, coordinate, amount, seq
               FROM allocation_result
              WHERE run_id = ?
                AND seq > ?
              ORDER BY seq
              LIMIT ?
+            """;
+
+    private static final String SELECT_RESULT_AT_OFFSET = """
+            SELECT stage_id, row_id, coordinate, amount, seq
+              FROM allocation_result
+             WHERE run_id = ?
+             ORDER BY seq
+             LIMIT ? OFFSET ?
             """;
 
     /** Appended to a run lookup when there is a tenant in context. */
@@ -308,6 +317,7 @@ public final class JdbcRunRepository implements RunRepository {
                 lineStatement.setLong(10, line.driverWeight());
                 lineStatement.setLong(11, line.driverDenominator());
                 lineStatement.setLong(12, line.allocatedAmount());
+                lineStatement.setInt(13, line.settlementOrder());
                 lineStatement.addBatch();
                 count();
             } catch (SQLException e) {
@@ -645,6 +655,7 @@ public final class JdbcRunRepository implements RunRepository {
                     statement.setLong(10, line.driverWeight());
                     statement.setLong(11, line.driverDenominator());
                     statement.setLong(12, line.allocatedAmount());
+                    statement.setInt(13, line.settlementOrder());
                     statement.addBatch();
                     if (++pending == BATCH_SIZE) {
                         statement.executeBatch();
@@ -712,15 +723,9 @@ public final class JdbcRunRepository implements RunRepository {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(SELECT_LINE)) {
             statement.setString(1, runId);
-            try (ResultSet rs = statement.executeQuery()) {
-                List<RunSink.LedgerLine> out = new ArrayList<>();
-                while (rs.next()) {
-                    out.add(new RunSink.LedgerLine(rs.getString(1), rs.getString(2), rs.getString(3),
-                            rs.getString(4), rs.getString(5), rs.getLong(6), rs.getLong(7), rs.getLong(8),
-                            rs.getLong(9), rs.getLong(10)));
-                }
-                return out;
-            }
+            List<RunSink.LedgerLine> out = new ArrayList<>();
+            readLines(statement, out);
+            return out;
         } catch (SQLException e) {
             throw translate("read ledger evidence", e);
         }
@@ -779,28 +784,59 @@ public final class JdbcRunRepository implements RunRepository {
             while (rs.next()) {
                 into.add(new RunSink.LedgerLine(rs.getString(1), rs.getString(2), rs.getString(3),
                         rs.getString(4), rs.getString(5), rs.getLong(6), rs.getLong(7), rs.getLong(8),
-                        rs.getLong(9), rs.getLong(10)));
+                        rs.getLong(9), rs.getLong(10), rs.getInt(11)));
             }
         }
     }
 
     @Override
     public List<RunSink.ResultLine> results(String runId, long afterSeq, int limit) {
-        if (limit <= 0) {
-            return List.of();
+        return readResults(runId, afterSeq, limit, false).rows();
+    }
+
+    @Override
+    public List<RunSink.ResultLine> resultsAtOffset(String runId, long offset, int limit) {
+        return readResults(runId, offset, limit, true).rows();
+    }
+
+    @Override
+    public void scanResults(String runId, int batchSize, java.util.function.Consumer<RunSink.ResultLine> consumer) {
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize must be positive");
         }
+        long afterSeq = 0;
+        while (true) {
+            ResultPage page = readResults(runId, afterSeq, batchSize, false);
+            page.rows().forEach(consumer);
+            if (page.rows().size() < batchSize) {
+                return;
+            }
+            afterSeq = page.lastSeq();
+        }
+    }
+
+    private record ResultPage(List<RunSink.ResultLine> rows, long lastSeq) {
+    }
+
+    private ResultPage readResults(String runId, long position, int limit, boolean byOffset) {
+        if (limit <= 0) {
+            return new ResultPage(List.of(), 0);
+        }
+        String sql = byOffset ? SELECT_RESULT_AT_OFFSET : SELECT_RESULT;
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(SELECT_RESULT)) {
+             PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, runId);
-            statement.setLong(2, Math.max(0L, afterSeq));
-            statement.setInt(3, limit);
+            statement.setLong(byOffset ? 3 : 2, Math.max(0L, position));
+            statement.setInt(byOffset ? 2 : 3, limit);
             try (ResultSet rs = statement.executeQuery()) {
                 List<RunSink.ResultLine> out = new ArrayList<>();
+                long lastSeq = 0;
                 while (rs.next()) {
                     out.add(new RunSink.ResultLine(rs.getString(1), rs.getString(2),
                             coordinate(rs.getString(3)), rs.getLong(4)));
+                    lastSeq = rs.getLong(5);
                 }
-                return out;
+                return new ResultPage(out, lastSeq);
             }
         } catch (SQLException e) {
             throw translate("read results", e);

@@ -4,6 +4,7 @@ import io.allocation.kernel.exec.RunSink;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -223,9 +224,8 @@ public interface RunRepository {
     /**
      * Every ledger line of one pool — all of its targets, in write order.
      *
-     * <p>Separate from {@link #linesForTargets} because a target's own line cannot explain itself: its
-     * remainder rank is a property of the whole pool. Reading the pool is what makes an explanation exact
-     * without reading the run.
+     * <p>For pool-level audits. A service explanation can use the settlement order on each target's
+     * own line.
      */
     default List<RunSink.LedgerLine> linesForPool(String runId, String stageId, String ruleId, String poolKey) {
         List<RunSink.LedgerLine> out = new java.util.ArrayList<>();
@@ -238,16 +238,34 @@ public interface RunRepository {
     }
 
     /**
-     * A page of results, keyed by {@code seq} rather than by offset.
-     *
-     * <p>{@code afterSeq} is the sequence number of the last row already seen (the caller starts at 0),
-     * and the returned rows are those with {@code seq > afterSeq} in write order, limited to {@code limit}.
-     * Because {@code seq} is dense (1..N, assigned by a single counter), this is exactly "skip {@code
-     * afterSeq} rows" — but it is stated as a keyset so an implementation can seek on the primary key
-     * instead of paying O(offset) to walk past rows it has already returned. The two wordings are the same
-     * thing today and differ only on page ten thousand of a million-row run.
+     * A page in write order with sequence numbers greater than {@code afterSeq}, starting at 0.
+     * Repositories can assign sequence numbers with gaps.
      */
     List<RunSink.ResultLine> results(String runId, long afterSeq, int limit);
+
+    /**
+     * A page in write order, skipping exactly {@code offset} rows. Repositories that assign sparse
+     * sequence numbers must override this method.
+     */
+    default List<RunSink.ResultLine> resultsAtOffset(String runId, long offset, int limit) {
+        return results(runId, offset, limit);
+    }
+
+    /** Reads a published run in write order without loading the entire result set. */
+    default void scanResults(String runId, int batchSize, Consumer<RunSink.ResultLine> consumer) {
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize must be positive");
+        }
+        long offset = 0;
+        while (true) {
+            List<RunSink.ResultLine> page = resultsAtOffset(runId, offset, batchSize);
+            page.forEach(consumer);
+            if (page.size() < batchSize) {
+                return;
+            }
+            offset = Math.addExact(offset, page.size());
+        }
+    }
 
     int resultCount(String runId);
 }

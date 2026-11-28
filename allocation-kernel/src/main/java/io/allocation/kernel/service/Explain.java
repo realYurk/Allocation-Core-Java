@@ -22,7 +22,7 @@ public record Explain(String runId, Map<String, String> coord, String ruleSha256
     /**
      * One pool's contribution to the coordinate.
      *
-     * @param remainderRank position in the settlement order, {@code 0} first in line for a residual unit
+     * @param remainderRank position in the settlement order, {@code 0} first in line and {@code -1} unknown
      * @param gotResidual   whether this amount includes a residual unit
      */
     public record Step(String stageId, String ruleId, String poolKey, Money poolAmount, Money shareAmount,

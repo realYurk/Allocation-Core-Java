@@ -11,7 +11,23 @@ freeze a golden corpus, and then leaves the project.
 
 ## 快速接入
 
-在仓库根目录执行以下命令。内核 JAR 同时可以作为 Maven 依赖和命令行工具使用。
+### 按公司和月份把费用分到 SKU
+
+准备两张表。费用表填 `company,period,amount,row_id`，权重表填 `company,period,sku,weight`。
+权重可用销量、工时或自定义系数。规则从权重表读取当期 SKU，同一条规则可以用于不同公司和期间。
+把新 SKU 加到对应公司的当期权重表即可。
+
+```bash
+mvn -pl allocation-kernel -am package -DskipTests
+java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allocation-example/data/sku/sku-overhead.json target/sku-demo
+```
+
+样例会把 112.51 分到 4 条结果，每家公司和月份各自守恒。查看 `target/sku-demo/results.csv`。
+接入已有 Java 或 Spring 服务时，可以直接提交业务查询结果。参见 [SKU 接入示例和字段映射](allocation-example/data/sku/README.md)。
+
+### 多阶段分摊
+
+内核 JAR 同时可以作为 Maven 依赖和命令行工具使用。以下命令在仓库根目录执行。
 
 ```bash
 mvn -pl allocation-kernel -am package -DskipTests

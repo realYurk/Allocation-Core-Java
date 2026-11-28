@@ -9,6 +9,8 @@ import io.allocation.kernel.service.JdbcRunRepository;
 import io.allocation.kernel.service.RuleResolver;
 import io.allocation.kernel.service.RunRepository;
 import io.allocation.kernel.service.TenantProvider;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -63,9 +65,29 @@ public class AllocationAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public RunRepository allocationRunRepository(ObjectProvider<DataSource> dataSources,
-                                                 ObjectProvider<TenantProvider> tenants) {
-        DataSource dataSource = dataSources.getIfUnique();
+                                                 ObjectProvider<TenantProvider> tenants,
+                                                 AllocationProperties properties,
+                                                 BeanFactory beans) {
         TenantProvider tenant = tenants.getIfAvailable(TenantProvider::none);
+        String beanName = properties.getDataSourceBeanName();
+        boolean named = beanName != null && !beanName.isBlank();
+        if (properties.getStorage() == AllocationProperties.Storage.MEMORY) {
+            if (named) {
+                throw new IllegalStateException("allocation.data-source-bean-name requires AUTO or JDBC storage");
+            }
+            return new InMemoryRunRepository(tenant);
+        }
+
+        DataSource dataSource;
+        try {
+            dataSource = named ? beans.getBean(beanName, DataSource.class) : dataSources.getIfAvailable();
+        } catch (NoUniqueBeanDefinitionException e) {
+            throw new IllegalStateException("multiple DataSource beans: set allocation.data-source-bean-name "
+                    + "or declare a primary DataSource", e);
+        }
+        if (dataSource == null && properties.getStorage() == AllocationProperties.Storage.JDBC) {
+            throw new IllegalStateException("allocation.storage=JDBC requires a DataSource bean");
+        }
         return dataSource == null ? new InMemoryRunRepository(tenant)
                 : new JdbcRunRepository(dataSource, tenant);
     }

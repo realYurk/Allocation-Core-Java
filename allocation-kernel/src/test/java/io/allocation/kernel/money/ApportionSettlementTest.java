@@ -2,6 +2,7 @@ package io.allocation.kernel.money;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,6 +50,34 @@ class ApportionSettlementTest {
         assertAgreesWithSplit(10_000L, new long[]{1_000_000L, 2_000_000L}, new String[]{"A", "B"});
         assertAgreesWithSplit(7L, new long[]{3, 5, 7, 11}, new String[]{"W", "X", "Y", "Z"});
         assertAgreesWithSplit(-7L, new long[]{3, 5, 7, 11}, new String[]{"W", "X", "Y", "Z"});
+    }
+
+    @Test
+    void capturedOrderPreservesFastAndWideArithmeticIncludingSignedAndLargeProducts() {
+        assertCapturedOrder(-101L, new long[]{1, 1, 1, 0}, new String[]{"D", "B", "A", "C"}, false);
+        assertCapturedOrder(7L, new long[]{-4, 7, 6, 0}, new String[]{"D", "B", "A", "C"}, true);
+        assertCapturedOrder(Long.MIN_VALUE, new long[]{5, 3, 2}, new String[]{"C", "B", "A"}, false);
+
+        long[] weights = new long[256];
+        String[] identities = new String[weights.length];
+        for (int i = 0; i < weights.length; i++) {
+            weights[i] = i % 11;
+            identities[i] = "sku-" + (weights.length - i);
+        }
+        assertCapturedOrder(50_003L, weights, identities, false);
+        assertCapturedOrder(-50_003L, weights, identities, false);
+    }
+
+    private static void assertCapturedOrder(long total, long[] weights, String[] identities, boolean signed) {
+        int[] order = new int[weights.length];
+        long[] amounts = Apportion.splitWithOrder(total, weights, identities, signed, order);
+        assertArrayEquals(Apportion.split(total, weights, identities, signed), amounts);
+
+        Apportion.Settlement expected = Apportion.settlement(total, weights, identities, signed);
+        for (int i = 0; i < weights.length; i++) {
+            assertEquals(expected.rank()[i], Math.abs(order[i]) - 1);
+            assertEquals(expected.rank()[i] < Math.abs(expected.residual()), order[i] < 0);
+        }
     }
 
     @Test

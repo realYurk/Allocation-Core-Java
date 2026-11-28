@@ -89,6 +89,25 @@ public final class Apportion {
      */
     public static void splitInto(long total, long[] weights, String[] identities, boolean allowSigned,
                                  long[] out, Workspace workspace) {
+        splitInto(total, weights, identities, allowSigned, out, workspace, null);
+    }
+
+    /**
+     * Splits and captures each candidate's settlement order. The magnitude is one plus its rank;
+     * a negative value means it received a residual unit (of either sign).
+     */
+    public static long[] splitWithOrder(long total, long[] weights, String[] identities, boolean allowSigned,
+                                        int[] order) {
+        if (order.length < weights.length) {
+            throw new IllegalArgumentException("settlement order buffer is too small");
+        }
+        long[] out = new long[weights.length];
+        splitInto(total, weights, identities, allowSigned, out, new Workspace(), order);
+        return out;
+    }
+
+    private static void splitInto(long total, long[] weights, String[] identities, boolean allowSigned,
+                                  long[] out, Workspace workspace, int[] settlementOrder) {
         int n = weights.length;
         if (n == 0 || identities.length != n || out.length < n) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "empty/mismatched weights");
@@ -114,12 +133,12 @@ public final class Apportion {
             throw new AllocationException(ErrorCode.RULE_INVALID, "driver denominator must be positive");
         }
         if (!denomFits) {
-            splitGeneral(total, weights, identities, allowSigned, out, workspace);
+            splitGeneral(total, weights, identities, allowSigned, out, workspace, settlementOrder);
             return;
         }
         for (int i = 0; i < n; i++) {
             if (!Overflow.mulFits(total, weights[i])) {
-                splitGeneral(total, weights, identities, allowSigned, out, workspace);
+                splitGeneral(total, weights, identities, allowSigned, out, workspace, settlementOrder);
                 return;
             }
         }
@@ -136,12 +155,12 @@ public final class Apportion {
             allocated = addChecked(allocated, q);
         }
         long residual = Overflow.subExact(total, allocated);
-        settle(residual, n, rems, identities, out, workspace);
+        settle(residual, n, rems, identities, out, workspace, settlementOrder);
     }
 
     /** Arbitrary-precision path. Obviously correct by construction; used when 64 bits are not enough. */
     private static void splitGeneral(long total, long[] weights, String[] identities, boolean allowSigned,
-                                     long[] out, Workspace workspace) {
+                                     long[] out, Workspace workspace, int[] settlementOrder) {
         int n = weights.length;
         BigInteger denom = BigInteger.ZERO;
         for (int i = 0; i < n; i++) {
@@ -185,26 +204,22 @@ public final class Apportion {
             }
             return Utf8Order.compare(identities[a], identities[b]);
         });
-        long magnitude = residual < 0 ? -residual : residual;
-        for (long i = 0; i < magnitude; i++) {
-            int ix = order[(int) (i % n)];
-            out[ix] = addChecked(out[ix], positive ? 1L : -1L);
-        }
+        applyOrderedSettlement(residual, n, order, out, settlementOrder);
     }
 
     /** Validates the residual bound, orders by remainder, and applies the ±1 settlement. */
     private static void settle(long residual, int n, long[] rems, String[] identities,
-                               long[] out, Workspace workspace) {
+                               long[] out, Workspace workspace, int[] settlementOrder) {
         if (residual > n || residual < -((long) n)) {
             throw new AllocationException(ErrorCode.INTERNAL,
                     "unexpected rounding residual: " + residual);
         }
-        if (residual == 0L) {
+        if (residual == 0L && settlementOrder == null) {
             return;
         }
         boolean positive = residual > 0;
         int magnitude = (int) (positive ? residual : -residual);
-        if (n >= WIDE_POOL_MINIMUM) {
+        if (n >= WIDE_POOL_MINIMUM && settlementOrder == null) {
             settleWide(magnitude, positive, n, rems, identities, out, workspace);
             return;
         }
@@ -220,10 +235,36 @@ public final class Apportion {
             }
             return Utf8Order.compare(identities[a], identities[b]);
         });
-        for (int i = 0; i < magnitude; i++) {
-            int ix = order[i];
-            out[ix] = addChecked(out[ix], positive ? 1L : -1L);
+        applyOrderedSettlement(residual, n, order, out, settlementOrder);
+    }
+
+    private static void applyOrderedSettlement(long residual, int n, int[] order, long[] out,
+                                               int[] settlementOrder) {
+        int awarded = (int) Math.abs(residual);
+        if (settlementOrder != null) {
+            for (int i = 0; i < n; i++) {
+                int rank = i + 1;
+                settlementOrder[order[i]] = i < awarded ? -rank : rank;
+            }
         }
+        long unit = residual > 0 ? 1L : -1L;
+        for (int i = 0; i < awarded; i++) {
+            int index = order[i];
+            out[index] = addChecked(out[index], unit);
+        }
+    }
+
+    /** Detects a residual unit on historical ledger rows using their original denominator. */
+    public static boolean receivedResidual(long total, long weight, long denominator, long allocation) {
+        if (denominator <= 0) {
+            throw new AllocationException(ErrorCode.INTERNAL, "stored driver denominator must be positive");
+        }
+        if (Overflow.mulFits(total, weight)) {
+            return allocation != (total * weight) / denominator;
+        }
+        BigInteger quotient = BigInteger.valueOf(total).multiply(BigInteger.valueOf(weight))
+                .divide(BigInteger.valueOf(denominator));
+        return !quotient.equals(BigInteger.valueOf(allocation));
     }
 
     /** Finds the last winning remainder by value, then orders identities only where that value ties. */

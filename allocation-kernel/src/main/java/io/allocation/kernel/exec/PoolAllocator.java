@@ -14,6 +14,7 @@ import io.allocation.kernel.spec.FilterSpec;
 import io.allocation.kernel.spec.StageSpec;
 import io.allocation.kernel.spec.TargetMode;
 import io.allocation.kernel.spec.TargetSpec;
+import io.allocation.kernel.text.Text;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -107,11 +108,17 @@ final class PoolAllocator {
         }
 
         MemberFilter[] targetChecks = new MemberFilter[dimCount];
+        int[] requiredMembers = new int[dimCount];
+        int requiredCount = 0;
         for (int i = 0; i < dimCount; i++) {
             TargetSpec target = stage.target().get(dimensionNames[i]);
-            if (target != null && target.isDriverDerived()) {
-                targetChecks[i] = MemberFilter.compile(dimensionNames[i],
-                        new FilterSpec(target.include(), target.exclude()), spec.hierarchies());
+            if (target != null) {
+                if (target.mode() == TargetMode.DRIVER || target.requireDriver()) {
+                    requiredMembers[requiredCount++] = i;
+                } else if (target.isDriverDerived()) {
+                    targetChecks[i] = MemberFilter.compile(dimensionNames[i],
+                            new FilterSpec(target.include(), target.exclude()), spec.hierarchies());
+                }
             }
         }
 
@@ -122,7 +129,8 @@ final class PoolAllocator {
             int count = 0;
             for (int i = 0; i < dimCount; i++) {
                 TargetSpec target = stage.target().get(dimensionNames[i]);
-                if (target != null && target.mode() == TargetMode.SOURCE && drivers.has(0, i)) {
+                if (target != null && target.mode() == TargetMode.SOURCE
+                        && (target.requireDriver() || drivers.has(0, i))) {
                     tmp[count++] = i;
                 }
             }
@@ -138,6 +146,15 @@ final class PoolAllocator {
             if (!passesFilters(drivers, row, targetChecks, dimensionNames,
                     "target mode INCLUDE requires missing driver dimension")) {
                 continue;
+            }
+            for (int i = 0; i < requiredCount; i++) {
+                int position = requiredMembers[i];
+                String member = drivers.member(row, position);
+                if (member == null || Text.trimSpace(member).isEmpty() || AllocationSpec.POOL_MEMBER.equals(member)) {
+                    throw new AllocationException(ErrorCode.RULE_INVALID,
+                            "rule requires a non-empty driver member for " + dimensionNames[position],
+                            stage.id(), rule.id(), null, null);
+                }
             }
             buckets.computeIfAbsent(CoordKeys.at(drivers.coord(row), bound), k -> new Rows()).add(row);
         }
@@ -203,7 +220,7 @@ final class PoolAllocator {
                         members[i] = pool.member(i);
                     }
                     case ELEMENT -> members[i] = target.value();
-                    case INCLUDE, INCLUDE_EXCLUDE -> members[i] = drivers.member(row, i);
+                    case INCLUDE, INCLUDE_EXCLUDE, DRIVER -> members[i] = drivers.member(row, i);
                 }
                 if (!good) {
                     break;
@@ -245,7 +262,8 @@ final class PoolAllocator {
     // ---------------------------------------------------------------------------------------------
 
     static Outcome allocate(StageSpec stage, AllocationSpec spec, String[] dimensionNames,
-                            String poolKey, Coord pool, long total, List<RuleContext> contexts) {
+                            String poolKey, Coord pool, long total, List<RuleContext> contexts,
+                            boolean captureOrder) {
         int ruleCount = contexts.size();
         long[] shares = new long[ruleCount];
         String[] names = new String[ruleCount];
@@ -270,8 +288,11 @@ final class PoolAllocator {
                 throw new AllocationException(ErrorCode.NO_ELIGIBLE_DRIVERS,
                         "has no eligible drivers", stage.id(), context.rule.id(), poolKey, null);
             }
-            long[] values = Apportion.split(part, candidates.weights, candidates.keys,
-                    context.rule.allowsSigned());
+            int[] settlementOrder = captureOrder ? new int[candidates.size()] : null;
+            long[] values = captureOrder
+                    ? Apportion.splitWithOrder(part, candidates.weights, candidates.keys,
+                            context.rule.allowsSigned(), settlementOrder)
+                    : Apportion.split(part, candidates.weights, candidates.keys, context.rule.allowsSigned());
             long denominator = 0L;
             for (long weight : candidates.weights) {
                 denominator = Overflow.addExact(denominator, weight);
@@ -292,7 +313,8 @@ final class PoolAllocator {
                 String outputId = RowIds.of(stage.id(), poolKey, context.rule.id(), candidates.keys[j]);
                 outputs.add(new Row(target, amount, new String[]{outputId}));
                 ledger.add(new RunSink.LedgerLine(stage.id(), context.rule.id(), poolKey,
-                        candidates.keys[j], outputId, total, part, candidates.weights[j], denominator, amount));
+                        candidates.keys[j], outputId, total, part, candidates.weights[j], denominator, amount,
+                        captureOrder ? settlementOrder[j] : 0));
             }
         }
 

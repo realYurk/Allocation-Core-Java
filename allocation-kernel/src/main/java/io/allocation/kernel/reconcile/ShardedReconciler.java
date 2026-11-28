@@ -174,7 +174,16 @@ public final class ShardedReconciler {
      */
     public static Summary compare(AmountRows actual, AmountRows reference, Options options,
                                   Path reportDirectory) throws IOException {
-        return compare(actual, reference, options, reportDirectory, true);
+        return compare(actual, reference, options, reportDirectory, null);
+    }
+
+    /**
+     * Publishes a service report under a directory dedicated to one run. The reference is hashed as
+     * it is read, so the report key describes exactly the content used for the comparison.
+     */
+    public static Summary compareVersioned(AmountRows actual, CsvAmountRows reference, Options options,
+                                           Path runReportsDirectory) throws IOException {
+        return compare(actual, reference, options, null, runReportsDirectory.toAbsolutePath().normalize());
     }
 
     /**
@@ -185,7 +194,7 @@ public final class ShardedReconciler {
      */
     public static Summary compare(AmountRows actual, AmountRows reference, Options options)
             throws IOException {
-        return compare(actual, reference, options, null, false);
+        return compare(actual, reference, options, null, null);
     }
 
     /** Convenience overload for two files. */
@@ -197,15 +206,14 @@ public final class ShardedReconciler {
     }
 
     private static Summary compare(AmountRows actual, AmountRows reference, Options options,
-                                   Path reportDirectory, boolean publish) throws IOException {
+                                   Path reportDirectory, Path versionedParent) throws IOException {
         long started = System.nanoTime();
         Path target = reportDirectory == null ? null : reportDirectory.toAbsolutePath().normalize();
         if (target != null && Files.exists(target)) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "report directory already exists: " + target);
         }
-        Path parent = target == null
-                ? Path.of(System.getProperty("java.io.tmpdir"))
-                : target.getParent();
+        Path parent = target != null ? target.getParent()
+                : versionedParent != null ? versionedParent : Path.of(System.getProperty("java.io.tmpdir"));
         if (parent == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "report directory needs a parent: " + target);
         }
@@ -221,11 +229,24 @@ public final class ShardedReconciler {
             Comparison comparison = comparePartitions(scratch, options, differences);
 
             Path publishedFile = null;
-            if (publish) {
+            if (versionedParent != null) {
+                target = versionedParent.resolve("v2-" + referenceSide.sha256 + "-t" + options.tolerance()
+                        + "-" + options.duplicates().name());
+            }
+            if (target != null) {
                 deletePartitions(scratch, options.shards());
-                publishDirectory(scratch, target);
-                published = true;
                 publishedFile = target.resolve(DIFFERENCES_FILE);
+                if (versionedParent == null || !Files.isRegularFile(publishedFile)) {
+                    try {
+                        publishDirectory(scratch, target);
+                        published = true;
+                    } catch (IOException e) {
+                        if (versionedParent == null || !Files.isRegularFile(publishedFile)) {
+                            throw e;
+                        }
+                        // A concurrent comparison of this same input and settings published first.
+                    }
+                }
             }
             String status = comparison.differed == 0 && comparison.missing == 0 && comparison.extra == 0
                     ? "MATCH" : "DIFFERENCES";

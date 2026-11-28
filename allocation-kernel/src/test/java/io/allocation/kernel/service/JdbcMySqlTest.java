@@ -75,6 +75,11 @@ class JdbcMySqlTest {
     // ---------------------------------------------------------------- schema
 
     @Test
+    void pagesAndReconcilesSparseResultSequences(@TempDir Path folder) throws IOException {
+        JdbcServiceTest.assertSparseResultPages(folder, repository);
+    }
+
+    @Test
     void schemaHasTheFourTablesTheEngineWrites() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {

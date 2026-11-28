@@ -86,6 +86,8 @@ public final class Planner {
 
                 TargetSpec target = stage.target().get(dimension);
                 require(target != null, where + " dimension " + dimension + " missing target");
+                require(!target.requireDriver() || (stage.allocates() && target.mode() == TargetMode.SOURCE),
+                        where + ": require_driver on " + dimension + " requires a SOURCE target in an allocation");
 
                 switch (target.mode()) {
                     case SOURCE -> require(grouping == Grouping.AS_IS,
@@ -94,6 +96,9 @@ public final class Planner {
                             where + ": ELEMENT missing value on " + dimension);
                     case INCLUDE, INCLUDE_EXCLUDE -> require(!target.include().isEmpty(),
                             where + ": INCLUDE missing members on " + dimension);
+                    case DRIVER -> require(stage.allocates() && target.include().isEmpty()
+                                    && target.exclude().isEmpty() && target.value() == null,
+                            where + ": DRIVER on " + dimension + " requires allocation; put filters in driver_filters");
                 }
 
                 boolean conserved = spec.isImmutable(dimension) || stage.conservationKeys().contains(dimension);

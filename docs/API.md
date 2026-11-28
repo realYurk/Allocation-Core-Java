@@ -110,9 +110,9 @@ public final class MapperInput implements AllocationInput {
                 Decimal.parseScaled(rs.getString("weight"), 6))));
     }
 
-    /** 没有它就不能带 idempotencyKey（ALLOC_013）。空实现也行，只要它随数据变。 */
+    /** 带 idempotencyKey 时，返回与实际读取同一快照的数据身份。 */
     @Override public String fingerprint(String dataset, String weightField) {
-        return mapper.contentDigest(where);   // 例如 count+sum+max(updated_at) 的 sha256
+        return mapper.snapshotDigest(dataset, weightField, where);
     }
 }
 
@@ -122,11 +122,12 @@ allocation.submit(RunCommand.builder()
         .build());
 ```
 
-三条必须知道的约定：
+接入约定：
 
 1. **`readAmounts` / `readDrivers` 不会被调用**，实现成抛异常是最好的写法——它能在任何一次回归里立刻暴露"有人把流式路径改回了读全表"。
 2. **行序必须稳定**（主键序、`ORDER BY` 都行）。结果里 `row_id` 会嵌入行序号，顺序变了行号就变，语料对账会红。
 3. **重量单位是 10^6**（`DriverRow.weight` 是缩放整数），金额是 10^-precision 的缩放整数，二者都不接受 `double`。
+4. **用不可变快照版本或稳定内容摘要标识数据**。行数、求和和最大更新时间可能在明细变化后保持相同，无法单独作为幂等指纹。每个金额数据集和驱动权重字段都需要标识各自实际读取的快照。
 
 `AmountSource.Custom` 只在 Java 侧可用：HTTP 调用方拿不到 JVM 对象，所以 `POST /allocation/runs` 仍然只接受
 `csv` 与 `memory`（§2.2）。这是有意的边界，不是遗漏。
@@ -264,10 +265,8 @@ class AllocationIntegration {
 
 ### 2.4 `GET /allocation/runs/{runId}/result?page=1&size=500`
 
-> **实现说明**：翻页只读本页涉及的账本（先按 `target_key` 取本页的行，再按池取整组以还原余数排名），
-> 内存上界是"页大小 × 池宽度"，与 run 总行数无关（D-026）。`POST .../explain` 同理。
-
-分页返回已发布明细；未 `PUBLISHED` 的 run 返回 `ALLOC_006`。
+分页按实际结果行定位，超出末页返回空列表。账本按本页涉及的目标查询，尾差排名直接来自结算时保存的值。
+未 `PUBLISHED` 的 run 返回 `ALLOC_006`。
 
 ### 2.5 `POST /allocation/runs/{runId}/reconcile`
 
@@ -281,11 +280,11 @@ class AllocationIntegration {
 
 ```json
 { "status":"DIFFERENCES", "matched": 999987, "amountDiffered": 8, "missing": 3, "extra": 2,
-  "differenceFile": "/var/allocation/reconcile/01J9/a1b2c3d4e5f6a7b8/differences.csv" }
+  "differenceFile": "/var/allocation/reconcile/01J9/v2-<referenceSha256>-t0-AGGREGATE/differences.csv" }
 ```
 
-差异文件落在 `reconcile/<runId>/<参考文件 SHA-256 前 16 位>/` 下：路径由"比了什么"决定，而不是由调用次数
-决定。同一个 run 对同一份参考重复对账会得到同一份报告，而对不同参考对账会各自留下报告，不会互相覆盖。
+报告由运行 ID、完整参考 SHA-256、最小单位容差和重复策略确定。同一口径重复对账返回同一个文件路径，
+参考文件或口径改变会独立发布。哈希对应实际参与对账的字节。
 
 服务层的对账走的是**分片流式实现**（结果分页读库、参考文件流式读、磁盘分片比较），不是内存版：千万行
 的 run 在服务里也能对，不需要先把结果集读成一个 List。
@@ -293,6 +292,7 @@ class AllocationIntegration {
 ### 2.6 `GET /allocation/runs/{runId}/explain?period=...&plant=...&sku=...`
 
 返回该坐标的完整决策链：来源池 → 权重 → 分母 → 余数排名 → 是否获得残余 → 生效规则 SHA-256。
+历史账本没有保存排名时，`remainderRank` 返回 `-1`，`gotResidual` 仍按实际金额与截断商计算。
 
 ### 2.7 `POST /allocation/runs/{runId}/cancel`
 
@@ -345,11 +345,11 @@ DDL 是代码，只保留一份，放在 `ddl/`：
 | `ddl/allocation-postgres.sql` | PostgreSQL 15+ |
 | `ddl/allocation-sqlite.sql` | 本地与测试；由 `SchemaTest` 在 CI 中实际执行 |
 
-**MySQL 的语法已在真实服务器上验证过**（`JdbcMySqlTest`，opt-in：`mvn -pl allocation-kernel test
--Dtest=JdbcMySqlTest -Dmysql.url=...`，CI 无 MySQL 自动跳过）。它跑通了 DDL 建表、幂等、keyset 分页、租户
-隔离、utf8mb4 坐标往返——正是 `SchemaConsistencyTest` 的"逐列比对"永远证明不了的那一层。**PostgreSQL 的
-语法仍未验证**：本机与 CI 都没有 psql，`ddl/allocation-postgres.sql` 至今只被逐列比对过。第一次接真 PG 时，
-照 `JdbcMySqlTest` 加一个 `JdbcPostgresTest` 重跑一遍，再删掉这段话。
+真实 MySQL 8.4 由独立 CI 任务执行 `JdbcMySqlTest`。覆盖建表、幂等、稀疏序号分页和对账、租户隔离及
+utf8mb4 坐标往返。PostgreSQL DDL 有结构检查，仍待真实数据库集成验证。
+
+**现有 JDBC 库升级前**，执行一次 [尾差证据迁移](../ddl/migrations/001-settlement-order.sql)。
+新建库直接使用对应 DDL。迁移保留历史明细，旧行的排名标记为未知。
 
 四张表：`allocation_run` / `allocation_pool` / `allocation_line` / `allocation_result`。对账结果**不落表**：
 它是 `ReconcileOutcome`（一个计数摘要）和一份 `differences.csv`，因为对账的产物是一份要给人看、要归档的
@@ -435,6 +435,8 @@ Java 内存输入、REST `memory` 输入和 `AmountSource.Custom` 的摘要使�
 allocation:
   working-directory: allocation-data   # run 的证据目录（staging + 原子改名发布）
   rules-directory: allocation-rules    # <ruleCode>.json 所在目录
+  storage: auto                       # auto, jdbc 或 memory
+  # data-source-bean-name: allocationDataSource
   workers: 1                           # 默认池级并行度；单次运行可覆盖
   max-rows-in-memory: 250000           # 阶段缓冲区溢写阈值，决定峰值堆
   queue-capacity: 16                   # 准入上限，满了返回 ALLOC_007
@@ -442,6 +444,10 @@ allocation:
   metrics:
     enabled: true                      # 有 MeterRegistry 时上报运行指标；见 §5.1
 ```
+
+`auto` 选择唯一或首选的 `DataSource`，完全没有数据源时使用内存。生产环境可设为 `jdbc`，
+缺少数据源或存在歧义时启动失败。多数据源环境可通过 `data-source-bean-name` 指定分摊专用数据源。
+宿主自行注册的 `RunRepository` 优先使用。
 
 `recover-interrupted-runs` 默认关闭：只有"一个进程独占数据库"时，"早于本次启动"才等于"没人管了"。
 单实例部署（绝大多数若依场景）可以打开；多实例部署打开它，会把另一个实例正在跑的 run 在纸面上判死。
