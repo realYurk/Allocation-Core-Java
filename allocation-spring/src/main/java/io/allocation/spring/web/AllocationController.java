@@ -75,6 +75,11 @@ public class AllocationController {
     @PostMapping("/preview")
     public ApiResponse<Api.PreviewResponse> preview(@RequestBody Api.PreviewRequest request) {
         authorizer.check(AllocationAuthorizer.Action.PREVIEW, null);
+        int maxRows = properties.getPreview().getMaxAmountRows();
+        if (request.rows() != null && request.rows().size() > maxRows) {
+            throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
+                    "preview accepts at most " + maxRows + " amount rows");
+        }
         PreviewCommand command = PreviewCommand.builder()
                 .ruleCode(request.ruleCode())
                 .rows(ApiMapper.rows(request.rows()))

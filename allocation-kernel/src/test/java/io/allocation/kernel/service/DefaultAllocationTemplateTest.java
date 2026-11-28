@@ -6,6 +6,7 @@ import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.exec.AllocationInput;
 import io.allocation.kernel.exec.DriverRow;
 import io.allocation.kernel.exec.InMemoryInput;
+import io.allocation.kernel.exec.PreviewLimits;
 import io.allocation.kernel.exec.Row;
 import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.reconcile.Reconciler;
@@ -27,6 +28,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -191,6 +195,98 @@ class DefaultAllocationTemplateTest {
                 PreviewCommand.builder().ruleCode("rule").rows(rows).build()));
 
         assertEquals(ErrorCode.REQUEST_TOO_LARGE, e.code());
+    }
+
+    @Test
+    void previewStopsStreamingDriversAtTheLimit() throws IOException {
+        // The invalid third row would fail CSV parsing if the driver file were loaded as a list.
+        Files.writeString(directory.resolve("drivers.csv"), "plant,account,weight\nP1,A1,1\nP1,A2,1\nP1,A3,bad\n");
+        try (var limited = limitedTemplate(new DirectoryRuleResolver(directory), new PreviewLimits(10, 1, 10, 20, 1))) {
+            var error = assertThrows(AllocationException.class, () -> limited.preview(previewOf("100.00", true)));
+            assertEquals(ErrorCode.REQUEST_TOO_LARGE, error.code());
+            assertTrue(error.detail().contains("driver rows"));
+        }
+    }
+
+    @Test
+    void previewLimitsBothDriverIndexingAndPoolCandidateScans() {
+        try (var limited = limitedTemplate(new DirectoryRuleResolver(directory), new PreviewLimits(10, 2, 10, 3, 1))) {
+            var error = assertThrows(AllocationException.class, () -> limited.preview(previewOf("0.01", false)));
+            assertEquals(ErrorCode.REQUEST_TOO_LARGE, error.code());
+            assertTrue(error.detail().contains("driver evaluations"));
+        }
+    }
+
+    @Test
+    void previewFanoutBudgetDoesNotLimitThePublishedRun() {
+        try (var limited = limitedTemplate(new DirectoryRuleResolver(directory), new PreviewLimits(10, 2, 1, 20, 1))) {
+            for (boolean explain : List.of(false, true)) {
+                var error = assertThrows(AllocationException.class,
+                        () -> limited.preview(previewOf("100.00", explain)));
+                assertEquals(ErrorCode.REQUEST_TOO_LARGE, error.code());
+                assertTrue(error.detail().contains("stage output rows"));
+            }
+            var run = limited.submit(RunCommand.builder().ruleCode("rule")
+                    .source(new AmountSource.Csv(directory)).idempotencyKey("preview-limit-batch").build());
+            var published = limited.await(run.runId(), Duration.ofSeconds(10));
+            assertEquals(2, published.total());
+            assertEquals("100.00", published.conservation().output().format());
+            var smaller = limited.preview(previewOf("0.01", true));
+            assertEquals(1, smaller.lines().size());
+            assertEquals("0.01", smaller.conservation().output().format());
+            assertTrue(smaller.lines().getFirst().trace().gotResidual());
+        }
+    }
+
+    @Test
+    void previewBoundsRoutedRowsBeforeAStageCanCoalesceThem() {
+        try (var limited = limitedTemplate(new DirectoryRuleResolver(directory), new PreviewLimits(10, 2, 1, 20, 1))) {
+            var command = PreviewCommand.builder().ruleCode("rule")
+                    .rows(List.of(row("P1", "SRC", "0.01"), row("P1", "SRC", "0.01"))).build();
+            var error = assertThrows(AllocationException.class, () -> limited.preview(command));
+            assertEquals(ErrorCode.REQUEST_TOO_LARGE, error.code());
+            assertTrue(error.detail().contains("routed rows"));
+        }
+    }
+
+    @Test
+    void previewRejectsConcurrentWorkAndReleasesItsPermit() throws Exception {
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        RuleResolver resolver = code -> {
+            entered.countDown();
+            try {
+                assertTrue(resume.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return Optional.of(RuleResolver.RuleDocument.fromJson(code, RULE, directory));
+        };
+        try (var limited = limitedTemplate(resolver, new PreviewLimits(10, 2, 10, 20, 1));
+             var caller = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = caller.submit(() -> limited.preview(previewOf("100.00", false)));
+            try {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                var error = assertThrows(AllocationException.class, () -> limited.preview(previewOf("100.00", false)));
+                assertEquals(ErrorCode.REQUEST_TOO_LARGE, error.code());
+                assertTrue(error.detail().contains("concurrency"));
+            } finally {
+                resume.countDown();
+            }
+            assertEquals(2, first.get(10, TimeUnit.SECONDS).lines().size());
+            assertEquals(2, limited.preview(previewOf("100.00", false)).lines().size());
+        }
+    }
+
+    private DefaultAllocationTemplate limitedTemplate(RuleResolver resolver, PreviewLimits limits) {
+        return new DefaultAllocationTemplate(repository, resolver, directory.resolve("work"), 4,
+                AllocationListener.noop(), limits);
+    }
+
+    private static PreviewCommand previewOf(String amount, boolean explain) {
+        return PreviewCommand.builder().ruleCode("rule").rows(List.of(row("P1", "SRC", amount)))
+                .explain(explain).build();
     }
 
     @Test

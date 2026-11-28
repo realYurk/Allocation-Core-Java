@@ -18,20 +18,27 @@ public final class MemorySink implements RunSink {
     private final List<ReconciliationLine> reconciliation = new ArrayList<>();
     private final List<LineageLine> lineage = new ArrayList<>();
     private final List<Warning> warnings = new ArrayList<>();
+    private final boolean retainLedger;
     private final boolean retainEvidence;
 
-    private MemorySink(boolean retainEvidence) {
+    private MemorySink(boolean retainLedger, boolean retainEvidence) {
+        this.retainLedger = retainLedger;
         this.retainEvidence = retainEvidence;
     }
 
     /** Retains results and all evidence. */
     public static MemorySink full() {
-        return new MemorySink(true);
+        return new MemorySink(true, true);
     }
 
     /** Retains results and warnings only. */
     public static MemorySink resultsOnly() {
-        return new MemorySink(false);
+        return new MemorySink(false, false);
+    }
+
+    /** Retains the rows and allocation decisions needed for a preview with explanations. */
+    public static MemorySink resultsWithLedger() {
+        return new MemorySink(true, false);
     }
 
     @Override
@@ -41,14 +48,14 @@ public final class MemorySink implements RunSink {
 
     @Override
     public void ledger(LedgerLine line) {
-        if (retainEvidence) {
+        if (retainLedger) {
             ledger.add(line);
         }
     }
 
     @Override
     public boolean wantsSettlementOrder() {
-        return retainEvidence;
+        return retainLedger;
     }
 
     @Override

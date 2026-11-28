@@ -1,6 +1,7 @@
 package io.allocation.spring;
 
 import io.allocation.kernel.exec.Executor;
+import io.allocation.kernel.exec.PreviewLimits;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.nio.file.Path;
@@ -76,6 +77,7 @@ public class AllocationProperties {
     private final Metrics metrics = new Metrics();
 
     private final Web web = new Web();
+    private final Preview preview = new Preview();
 
     public Storage getStorage() {
         return storage;
@@ -147,6 +149,63 @@ public class AllocationProperties {
 
     public Web getWeb() {
         return web;
+    }
+
+    public Preview getPreview() {
+        return preview;
+    }
+
+    /** Capacity limits shared by Java and HTTP callers of the starter's engine. */
+    public static class Preview {
+        private int maxAmountRows = PreviewLimits.defaults().maxAmountRows();
+        private int maxDriverRows = PreviewLimits.defaults().maxDriverRows();
+        private int maxGeneratedRows = PreviewLimits.defaults().maxGeneratedRows();
+        private int maxDriverEvaluations = PreviewLimits.defaults().maxDriverEvaluations();
+        private int maxConcurrent = PreviewLimits.defaults().maxConcurrent();
+
+        public int getMaxAmountRows() {
+            return maxAmountRows;
+        }
+
+        public void setMaxAmountRows(int maxAmountRows) {
+            this.maxAmountRows = maxAmountRows;
+        }
+
+        public int getMaxDriverRows() {
+            return maxDriverRows;
+        }
+
+        public void setMaxDriverRows(int maxDriverRows) {
+            this.maxDriverRows = maxDriverRows;
+        }
+
+        public int getMaxGeneratedRows() {
+            return maxGeneratedRows;
+        }
+
+        public void setMaxGeneratedRows(int maxGeneratedRows) {
+            this.maxGeneratedRows = maxGeneratedRows;
+        }
+
+        public int getMaxDriverEvaluations() {
+            return maxDriverEvaluations;
+        }
+
+        public void setMaxDriverEvaluations(int maxDriverEvaluations) {
+            this.maxDriverEvaluations = maxDriverEvaluations;
+        }
+
+        public int getMaxConcurrent() {
+            return maxConcurrent;
+        }
+
+        public void setMaxConcurrent(int maxConcurrent) {
+            this.maxConcurrent = maxConcurrent;
+        }
+
+        PreviewLimits limits() {
+            return new PreviewLimits(maxAmountRows, maxDriverRows, maxGeneratedRows, maxDriverEvaluations, maxConcurrent);
+        }
     }
 
     /** Settings for the optional HTTP binding. */

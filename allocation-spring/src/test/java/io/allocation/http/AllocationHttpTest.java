@@ -123,6 +123,7 @@ class AllocationHttpTest {
         registry.add("allocation.working-directory", () -> HOME.resolve("work").toString());
         registry.add("allocation.web.enabled", () -> true);
         registry.add("allocation.workers", () -> 2);
+        registry.add("allocation.preview.max-amount-rows", () -> 1);
     }
 
     @Value("${local.server.port}")
@@ -199,6 +200,15 @@ class AllocationHttpTest {
         Map<String, Object> resultData = (Map<String, Object>) result.getBody().get("data");
         assertEquals(2, resultData.get("total"));
         assertEquals("PUBLISHED", resultData.get("status"));
+    }
+
+    @Test
+    void previewRejectsInputAboveTheHostsConfiguredLimit() {
+        var row = Map.of("coord", Map.of("plant", "P1", "account", "SRC"), "amount", "1.00");
+        var response = post("/allocation/preview", Map.of("ruleCode", "rule",
+                "rows", java.util.List.of(row, row)), Map.class);
+        assertEquals(413, response.getStatusCode().value());
+        assertEquals("ALLOC_007", response.getBody().get("errorCode"));
     }
 
     @Test

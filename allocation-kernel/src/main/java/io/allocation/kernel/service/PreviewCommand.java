@@ -1,6 +1,7 @@
 package io.allocation.kernel.service;
 
 import io.allocation.kernel.exec.AllocationInput;
+import io.allocation.kernel.exec.PreviewLimits;
 
 import java.util.List;
 
@@ -14,8 +15,8 @@ import java.util.List;
  */
 public record PreviewCommand(String ruleCode, List<AmountRow> rows, boolean explain, AllocationInput input) {
 
-    /** Maximum rows a synchronous preview accepts, so a request cannot monopolise a thread. */
-    public static final int MAX_ROWS = 100_000;
+    /** Default maximum input rows for synchronous previews. */
+    public static final int MAX_ROWS = PreviewLimits.DEFAULT_MAX_AMOUNT_ROWS;
 
     public PreviewCommand {
         if (ruleCode == null || ruleCode.isBlank()) {

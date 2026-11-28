@@ -191,11 +191,15 @@ final class PoolAllocator {
      * double a partner's weight — which is why the engine reports duplicate driver rows as a warning
      * instead of silently accepting them.
      */
-    static Candidates candidates(RuleContext context, StageSpec stage, Coord pool, String[] dimensionNames) {
+    private static Candidates candidates(RuleContext context, StageSpec stage, Coord pool, String[] dimensionNames,
+                                         PreviewBudget previewBudget) {
         String bucketKey = CoordKeys.at(pool, context.boundPositions);
         Rows bucket = context.buckets.get(bucketKey);
         if (bucket == null || bucket.isEmpty()) {
             return new Candidates(new Coord[0], new long[0], new String[0]);
+        }
+        if (previewBudget != null) {
+            previewBudget.evaluateDrivers(bucket.size);
         }
         int dimCount = dimensionNames.length;
         DriverTable drivers = context.drivers;
@@ -263,7 +267,7 @@ final class PoolAllocator {
 
     static Outcome allocate(StageSpec stage, AllocationSpec spec, String[] dimensionNames,
                             String poolKey, Coord pool, long total, List<RuleContext> contexts,
-                            boolean captureOrder) {
+                            boolean captureOrder, PreviewBudget previewBudget) {
         int ruleCount = contexts.size();
         long[] shares = new long[ruleCount];
         String[] names = new String[ruleCount];
@@ -283,7 +287,7 @@ final class PoolAllocator {
                 continue;
             }
             RuleContext context = contexts.get(r);
-            Candidates candidates = candidates(context, stage, pool, dimensionNames);
+            Candidates candidates = candidates(context, stage, pool, dimensionNames, previewBudget);
             if (candidates.size() == 0) {
                 throw new AllocationException(ErrorCode.NO_ELIGIBLE_DRIVERS,
                         "has no eligible drivers", stage.id(), context.rule.id(), poolKey, null);
@@ -301,6 +305,9 @@ final class PoolAllocator {
                 long amount = values[j];
                 if (amount == 0) {
                     continue;
+                }
+                if (previewBudget != null) {
+                    previewBudget.checkPendingOutputs(outputs.size() + 1L);
                 }
                 Coord target = candidates.targets[j];
                 for (String immutable : spec.immutableDimensions()) {

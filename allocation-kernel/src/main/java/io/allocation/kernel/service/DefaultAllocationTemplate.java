@@ -8,6 +8,7 @@ import io.allocation.kernel.exec.CsvInput;
 import io.allocation.kernel.exec.DriverRow;
 import io.allocation.kernel.exec.Executor;
 import io.allocation.kernel.exec.MemorySink;
+import io.allocation.kernel.exec.PreviewLimits;
 import io.allocation.kernel.exec.Row;
 import io.allocation.kernel.exec.RunSink;
 import io.allocation.kernel.exec.RunSummary;
@@ -78,6 +79,8 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     private final RuleResolver rules;
     private final Path workingDirectory;
     private final Semaphore admission;
+    private final Semaphore previewAdmission;
+    private final PreviewLimits previewLimits;
     private final ExecutorService workers;
     private final AllocationListener listener;
 
@@ -113,10 +116,17 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
      */
     public DefaultAllocationTemplate(RunRepository repository, RuleResolver rules, Path workingDirectory,
                                      int queueCapacity, AllocationListener listener) {
+        this(repository, rules, workingDirectory, queueCapacity, listener, PreviewLimits.defaults());
+    }
+
+    public DefaultAllocationTemplate(RunRepository repository, RuleResolver rules, Path workingDirectory,
+                                     int queueCapacity, AllocationListener listener, PreviewLimits previewLimits) {
         this.repository = repository;
         this.rules = rules;
         this.workingDirectory = workingDirectory.toAbsolutePath();
         this.admission = new Semaphore(queueCapacity);
+        this.previewLimits = Objects.requireNonNull(previewLimits, "previewLimits");
+        this.previewAdmission = new Semaphore(previewLimits.maxConcurrent());
         this.workers = Executors.newThreadPerTaskExecutor(
                 Thread.ofVirtual().name("allocation-run-", 0).factory());
         this.listener = listener == null ? AllocationListener.noop() : listener;
@@ -124,19 +134,31 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
     @Override
     public Preview preview(PreviewCommand command) {
-        if (command.rows().size() > PreviewCommand.MAX_ROWS) {
+        if (command.rows().size() > previewLimits.maxAmountRows()) {
             throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
-                    "preview accepts at most " + PreviewCommand.MAX_ROWS + " rows, got " + command.rows().size());
+                    "preview accepts at most " + previewLimits.maxAmountRows() + " amount rows");
         }
+        if (!previewAdmission.tryAcquire()) {
+            throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
+                    "preview concurrency limit reached. Try again later or submit an asynchronous run");
+        }
+        try {
+            return executePreview(command);
+        } finally {
+            previewAdmission.release();
+        }
+    }
+
+    private Preview executePreview(PreviewCommand command) {
         RuleResolver.RuleDocument rule = rules.require(command.ruleCode());
         AllocationSpec spec = SpecCodec.parse(rule.json());
         Plan plan = Planner.compile(spec);
         AllocationInput input = command.input() == null
                 ? previewInput(rule, spec, singleAmountDataset(spec), command.rows())
-                : new BoundedPreviewInput(command.input());
+                : command.input();
 
-        MemorySink sink = command.explain() ? MemorySink.full() : MemorySink.resultsOnly();
-        RunSummary summary = Executor.execute(plan, rule.sha256(), input, sink, new Executor.Options(1, false));
+        MemorySink sink = command.explain() ? MemorySink.resultsWithLedger() : MemorySink.resultsOnly();
+        RunSummary summary = Executor.executePreview(plan, rule.sha256(), input, sink, previewLimits);
 
         var decisions = command.explain() ? decisions(sink.ledger()) : Map.<TraceKey, RunSink.LedgerLine>of();
         List<Preview.AllocatedLine> lines = allocatedLines(spec, sink.results(), decisions);
@@ -543,56 +565,13 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         }
 
         @Override
+        public void forEachDriver(String name, String weightField, Consumer<DriverRow> consumer) {
+            delegate.forEachDriver(name, weightField, consumer);
+        }
+
+        @Override
         public String fingerprint(String name, String weightField) {
             return weightField == null && dataset.equals(name) ? null : delegate.fingerprint(name, weightField);
-        }
-    }
-
-    /** Applies the preview amount limit across all source datasets without materialising them. */
-    private static final class BoundedPreviewInput implements AllocationInput {
-        private final AllocationInput delegate;
-        private int amountRows;
-
-        private BoundedPreviewInput(AllocationInput delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public List<Row> readAmounts(String dataset) {
-            List<Row> rows = new ArrayList<>();
-            forEachAmount(dataset, rows::add);
-            return rows;
-        }
-
-        @Override
-        public void forEachAmount(String dataset, Consumer<Row> consumer) {
-            delegate.forEachAmount(dataset, row -> {
-                if (++amountRows > PreviewCommand.MAX_ROWS) {
-                    throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
-                            "preview accepts at most " + PreviewCommand.MAX_ROWS + " amount rows");
-                }
-                consumer.accept(row);
-            });
-        }
-
-        @Override
-        public List<DriverRow> readDrivers(String dataset, String weightField) {
-            return delegate.readDrivers(dataset, weightField);
-        }
-
-        @Override
-        public void forEachDriver(String dataset, String weightField, Consumer<DriverRow> consumer) {
-            delegate.forEachDriver(dataset, weightField, consumer);
-        }
-
-        @Override
-        public String label(String dataset, String weightField) {
-            return delegate.label(dataset, weightField);
-        }
-
-        @Override
-        public String fingerprint(String dataset, String weightField) {
-            return delegate.fingerprint(dataset, weightField);
         }
     }
 

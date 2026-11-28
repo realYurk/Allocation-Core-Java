@@ -120,7 +120,7 @@ public class AllocationAutoConfiguration {
                                                  ObjectProvider<AllocationListener> listeners) {
         AllocationTemplate engine = new DefaultAllocationTemplate(repository, rules,
                 properties.getWorkingDirectory(), properties.getQueueCapacity(),
-                AllocationListener.allOf(listeners.orderedStream().toList()));
+                AllocationListener.allOf(listeners.orderedStream().toList()), properties.getPreview().limits());
         AllocationAuthorizer guard = authorizer.getIfAvailable();
         return guard == null ? engine : new AuthorizingAllocationTemplate(engine, guard);
     }

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 同步试算增加可配置的金额行、驱动行、路由和阶段输出、候选扫描与并发限制。超限返回 `ALLOC_007`，可转异步提交。
+- 试算直接流式读取 CSV 驱动，带解释时只保留结果和解释所需账本及告警。
 - PostgreSQL 15 和 18 加入真实数据库门禁，覆盖分页对账、并发幂等、失败回收与旧库迁移。
 - PostgreSQL 长坐标不再受账本 B-tree 索引项长度限制。已有 PostgreSQL 库使用 `ddl/migrations/003-postgres-long-coordinates.sql` 更新索引。
 - Starter 升级到 Spring Boot 4.2.0，Java 仍以 21 为基线。

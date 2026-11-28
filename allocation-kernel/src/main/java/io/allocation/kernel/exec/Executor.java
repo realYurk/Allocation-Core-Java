@@ -168,6 +168,7 @@ public final class Executor {
     private final String ruleSha256;
     private final Cancellation cancellation;
     private final Progress progress;
+    private final PreviewBudget previewBudget;
 
     private final Map<String, RowStore> inbox = new HashMap<>();
     private final Map<String, Router> routers = new HashMap<>();
@@ -187,11 +188,12 @@ public final class Executor {
     private long stageOutRows;
 
     private Executor(Plan plan, String ruleSha256, AllocationInput input, RunSink sink, Options options,
-                     Cancellation cancellation, Progress progress) {
+                     Cancellation cancellation, Progress progress, PreviewBudget previewBudget) {
         this.plan = plan;
         this.ruleSha256 = ruleSha256 == null ? "" : ruleSha256;
         this.cancellation = cancellation == null ? Cancellation.none() : cancellation;
         this.progress = progress == null ? Progress.none() : progress;
+        this.previewBudget = previewBudget;
         this.input = input;
         this.sink = sink;
         this.captureSettlementOrder = sink.wantsSettlementOrder();
@@ -231,7 +233,14 @@ public final class Executor {
      */
     public static RunSummary execute(Plan plan, String ruleSha256, AllocationInput input, RunSink sink,
                                      Options options, Cancellation cancellation, Progress progress) {
-        return new Executor(plan, ruleSha256, input, sink, options, cancellation, progress).run();
+        return new Executor(plan, ruleSha256, input, sink, options, cancellation, progress, null).run();
+    }
+
+    /** Runs a synchronous preview with request-local resource counters. */
+    public static RunSummary executePreview(Plan plan, String ruleSha256, AllocationInput input, RunSink sink,
+                                            PreviewLimits limits) {
+        return new Executor(plan, ruleSha256, input, sink, Options.sequential(), Cancellation.none(),
+                Progress.none(), new PreviewBudget(limits)).run();
     }
 
     /** Runs without a rule digest; the summary records an empty hash. */
@@ -292,6 +301,9 @@ public final class Executor {
             // and advances for every row read, including rows a routing share drops.
             int[] ordinal = {0};
             input.forEachAmount(source, row -> {
+                if (previewBudget != null) {
+                    previewBudget.amountRow();
+                }
                 ordinal[0]++;
                 inputAmount = Overflow.addExact(inputAmount, row.amount());
                 routeRow(row.withIds(new String[]{RowIds.ofSource(source, row.firstId(), ordinal[0])}), router);
@@ -438,7 +450,7 @@ public final class Executor {
         forEachPool(stage.id(), keys, key -> {
             PoolBucket bucket = groups.get(key);
             return PoolAllocator.allocate(stage, spec, dimensionNames, key, bucket.coord, bucket.total,
-                    contexts, captureSettlementOrder);
+                    contexts, captureSettlementOrder, previewBudget);
         }, (key, outcome) -> {
             for (Row row : outcome.outputs()) {
                 emitter.emit(row);
@@ -467,6 +479,9 @@ public final class Executor {
                 recordFingerprint(rule.driverDataset(), rule.weightField());
             }
             long share = io.allocation.kernel.money.Decimal.parseScaled(rule.effectiveShare(), 6);
+            if (previewBudget != null) {
+                previewBudget.evaluateDrivers(drivers.rowCount());
+            }
             PoolAllocator.RuleContext context =
                     PoolAllocator.build(rule, share, drivers, stage, spec, dimensionNames);
             contexts.add(context);
@@ -486,8 +501,12 @@ public final class Executor {
      */
     private DriverTable loadDrivers(String dataset, String weightField) {
         DriverTable.Builder builder = DriverTable.builder(dimensionNames.length);
-        input.forEachDriver(dataset, weightField,
-                row -> builder.add(row.coord().members(), row.weight()));
+        input.forEachDriver(dataset, weightField, row -> {
+            if (previewBudget != null) {
+                previewBudget.driverRow();
+            }
+            builder.add(row.coord().members(), row.weight());
+        });
         return builder.build();
     }
 
@@ -629,15 +648,22 @@ public final class Executor {
             return;
         }
         if (router.passthrough) {
-            inboxFor(router.to[0]).add(row);
+            enqueue(router.to[0], row);
             return;
         }
         long[] values = Apportion.split(row.amount(), router.shares, router.to, false);
         for (int i = 0; i < router.to.length; i++) {
             if (values[i] != 0) {
-                inboxFor(router.to[i]).add(new Row(row.coord(), values[i], row.ids()));
+                enqueue(router.to[i], new Row(row.coord(), values[i], row.ids()));
             }
         }
+    }
+
+    private void enqueue(String stageId, Row row) {
+        if (previewBudget != null) {
+            previewBudget.routedRow();
+        }
+        inboxFor(stageId).add(row);
     }
 
     private RowStore inboxFor(String stageId) {
@@ -843,6 +869,9 @@ public final class Executor {
         }
 
         void emit(Row row) {
+            if (previewBudget != null) {
+                previewBudget.outputRow();
+            }
             total = Overflow.addExact(total, row.amount());
             stageOutRows++;
             if (terminal) {

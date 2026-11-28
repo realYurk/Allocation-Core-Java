@@ -179,8 +179,8 @@ class AllocationIntegration {
 复用幂等键提交有变化的数据会返回 `ALLOC_005`。宿主应用可复用同一个 `AllocationTemplate` 和运行仓储来处理后续请求。
 
 在 Spring Boot 中，把 `RuleResolver` 声明为 Bean，直接注入 `AllocationTemplate`。
-数据量较大时以游标实现 `AllocationInput`。`.input(...)` 试算可读取多个金额数据集，
-所有数据集合计最多 100,000 条原始金额行。按目标数量选择小批次试算，完整批次通过异步 `submit` 处理。
+数据量较大时以游标实现 `AllocationInput`，覆盖流式金额和驱动方法。`.input(...)` 试算可读取多个金额数据集，
+默认合计最多 100,000 条原始金额行。按目标数量选择小批次试算，完整批次通过异步 `submit` 处理。
 已有 Java `.rows(...)` 和 REST 试算继续使用规则中配置的驱动 CSV。
 
 ---
@@ -198,7 +198,7 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 
 ### 2.1 `POST /allocation/preview`
 
-同步试算，限制单次 ≤ 100,000 行（超出返回 `ALLOC_007`，请改用 submit）。
+同步试算受 §5 中的容量限制。超出单次预算或并发名额时返回 `ALLOC_007` 和 HTTP 413。可以缩小样本，或改用异步 `submit`。
 
 ```json
 {
@@ -325,7 +325,7 @@ Java 的 `cancel(runId)` 对这两种情况均返回 `false`。
 | `ALLOC_004` | 422 | 无可用 Driver | 某池候选为空 |
 | `ALLOC_005` | 409 | 幂等冲突 | 同 key 但规则、输入或结果策略不同 |
 | `ALLOC_006` | 409 | 结果未发布 | 查询未 PUBLISHED 的 run |
-| `ALLOC_007` | 413 | 请求过大 | preview 超行数上限 |
+| `ALLOC_007` | 413 | 超出请求容量 | 试算超过行数、驱动计算量或并发上限，或 HTTP 提交超过宿主允许的执行预算 |
 | `ALLOC_008` | 504 | 运行超时 | 超出 `allocation.job.timeout` |
 | `ALLOC_009` | 500 | 内部错误 | 未分类异常（必须带 traceId） |
 | `ALLOC_010` | 403 | 无权限 | `AllocationAuthorizer` 拒绝 |
@@ -463,6 +463,12 @@ allocation:
   max-rows-in-memory: 250000           # 阶段缓冲区溢写阈值，决定峰值堆
   queue-capacity: 16                   # 准入上限，满了返回 ALLOC_007
   recover-interrupted-runs: false      # 启动时把上个进程遗留的 RUNNING/PENDING 钉成 FAILED(ALLOC_012)
+  preview:
+    max-amount-rows: 100000
+    max-driver-rows: 100000
+    max-generated-rows: 250000
+    max-driver-evaluations: 1000000
+    max-concurrent: 2
   web:
     enabled: false                     # 开启后配置 AllocationAuthorizer
     allow-unauthenticated: false        # 可信本机演示可显式关闭授权要求
@@ -479,6 +485,8 @@ allocation:
 宿主自行注册的 `RunRepository` 优先使用。
 
 HTTP 提交可以下调单次运行的 `options.workers` 与 `options.maxRowsInMemory`。超出宿主的 `allocation.workers` 或 `allocation.max-rows-in-memory` 返回 `ALLOC_007`。Java API 保留宿主对执行参数的控制。
+
+试算对参与运行的所有数据集累计金额及驱动行数。驱动行按数据集和权重字段组合统计。阶段路由写入行数与各阶段输出行数各自使用 `max-generated-rows`，中间阶段也计入。驱动索引构建和逐池候选扫描累计到 `max-driver-evaluations`。纯 Java 宿主可把 `PreviewLimits` 传给 `DefaultAllocationTemplate`，Spring 通过上述配置修改同一组参数。
 
 `recover-interrupted-runs` 默认关闭：只有"一个进程独占数据库"时，"早于本次启动"才等于"没人管了"。
 单实例部署（绝大多数若依场景）可以打开；多实例部署打开它，会把另一个实例正在跑的 run 在纸面上判死。
@@ -509,7 +517,7 @@ HTTP 提交可以下调单次运行的 `options.workers` 与 `options.maxRowsInM
 
 **未实现（写在这里只是说明曾经的计划，配了也不会生效）**：`job.timeout`、`job.cancel-poll-interval`、
 `storage.*`、`integrity.*`、`limits.*`。对应的能力目前在别处：并行度是 `workers`，明细保留是每次提交的
-`options.retainLines`，preview 行数上限是 `PreviewCommand.MAX_ROWS`（常量，不配置），精度上限由规则 schema
+`options.retainLines`，preview 容量由 `allocation.preview` 配置，精度上限由规则 schema
 本身约束（0..6）。
 
 ### 5.2 多租户（可选，一个 Bean）
