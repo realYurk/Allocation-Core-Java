@@ -4,6 +4,8 @@ import io.allocation.kernel.exec.Executor;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * Everything a host may configure, under the {@code allocation} prefix.
@@ -73,6 +75,8 @@ public class AllocationProperties {
     /** Metrics settings, under {@code allocation.metrics}. */
     private final Metrics metrics = new Metrics();
 
+    private final Web web = new Web();
+
     public Storage getStorage() {
         return storage;
     }
@@ -139,6 +143,58 @@ public class AllocationProperties {
 
     public Metrics getMetrics() {
         return metrics;
+    }
+
+    public Web getWeb() {
+        return web;
+    }
+
+    /** Settings for the optional HTTP binding. */
+    public static class Web {
+
+        private boolean enabled;
+        private boolean allowUnauthenticated;
+        private Map<String, Path> csvSources = Map.of();
+        private Map<String, Path> csvReferences = Map.of();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isAllowUnauthenticated() {
+            return allowUnauthenticated;
+        }
+
+        public void setAllowUnauthenticated(boolean allowUnauthenticated) {
+            this.allowUnauthenticated = allowUnauthenticated;
+        }
+
+        public Map<String, Path> getCsvSources() {
+            return csvSources;
+        }
+
+        public void setCsvSources(Map<String, Path> csvSources) {
+            this.csvSources = Map.copyOf(csvSources);
+        }
+
+        public Map<String, Path> getCsvReferences() {
+            return csvReferences;
+        }
+
+        public void setCsvReferences(Map<String, Path> csvReferences) {
+            this.csvReferences = Map.copyOf(csvReferences);
+        }
+
+        public AllocationDatasetResolver registeredDatasets() {
+            Map<String, Path> sources = csvSources;
+            Map<String, Path> references = csvReferences;
+            return (kind, id) -> Optional.ofNullable(
+                    (kind == AllocationDatasetResolver.Kind.SOURCE ? sources : references).get(id));
+        }
     }
 
     /**

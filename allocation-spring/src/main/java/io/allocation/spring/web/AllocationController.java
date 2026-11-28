@@ -9,7 +9,10 @@ import io.allocation.kernel.service.PreviewCommand;
 import io.allocation.kernel.service.ReconcileCommand;
 import io.allocation.kernel.service.RunCommand;
 import io.allocation.kernel.service.RunView;
+import io.allocation.spring.AllocationAuthorizer;
+import io.allocation.spring.AllocationDatasetResolver;
 import io.allocation.spring.AllocationProperties;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,7 +24,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The REST surface of {@code docs/API.md} §2, and nothing beyond it.
@@ -41,27 +46,39 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/allocation")
+@ConditionalOnProperty(prefix = "allocation.web", name = "enabled", havingValue = "true")
 public class AllocationController {
 
     /** Largest page a caller may ask for. Above this the answer costs more to serialize than it informs. */
     static final int MAX_PAGE_SIZE = 5_000;
+    private static final Pattern DATASET_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,127}");
 
     private final AllocationTemplate template;
     private final AllocationProperties properties;
+    private final AllocationDatasetResolver datasets;
+    private final AllocationAuthorizer authorizer;
 
     public AllocationController(AllocationTemplate template, AllocationProperties properties) {
+        this(template, properties, properties.getWeb().registeredDatasets(), AllocationAuthorizer.permitAll());
+    }
+
+    public AllocationController(AllocationTemplate template, AllocationProperties properties,
+                                AllocationDatasetResolver datasets, AllocationAuthorizer authorizer) {
         this.template = template;
         this.properties = properties;
+        this.datasets = datasets;
+        this.authorizer = authorizer;
     }
 
     // ---------------------------------------------------------------- preview
 
     @PostMapping("/preview")
     public ApiResponse<Api.PreviewResponse> preview(@RequestBody Api.PreviewRequest request) {
+        authorizer.check(AllocationAuthorizer.Action.PREVIEW, null);
         PreviewCommand command = PreviewCommand.builder()
                 .ruleCode(request.ruleCode())
                 .rows(ApiMapper.rows(request.rows()))
-                .explain(request.explain())
+                .explain(Boolean.TRUE.equals(request.explain()))
                 .build();
         return ApiResponse.ok(ApiMapper.preview(template.preview(command)));
     }
@@ -77,12 +94,14 @@ public class AllocationController {
      */
     @PostMapping("/runs")
     public ResponseEntity<ApiResponse<Api.SubmitResponse>> submit(@RequestBody Api.SubmitRequest request) {
+        authorizer.check(AllocationAuthorizer.Action.SUBMIT, null);
         AllocationTemplate.SubmitResult result = template.submit(command(request));
         return ResponseEntity.status(202).body(ApiResponse.accepted(ApiMapper.submitted(result)));
     }
 
     @GetMapping("/runs/{runId}")
     public ApiResponse<Api.StatusResponse> status(@PathVariable("runId") String runId) {
+        authorizer.check(AllocationAuthorizer.Action.READ, runId);
         return ApiResponse.ok(ApiMapper.status(template.status(runId)));
     }
 
@@ -90,6 +109,7 @@ public class AllocationController {
     public ApiResponse<Api.ResultResponse> result(@PathVariable("runId") String runId,
                                                   @RequestParam(name = "page", defaultValue = "1") int page,
                                                   @RequestParam(name = "size", defaultValue = "500") int size) {
+        authorizer.check(AllocationAuthorizer.Action.READ, runId);
         if (size < 1 || size > MAX_PAGE_SIZE) {
             throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE,
                     "size must be 1.." + MAX_PAGE_SIZE + ", got " + size);
@@ -100,6 +120,7 @@ public class AllocationController {
     @PostMapping("/runs/{runId}/reconcile")
     public ApiResponse<Api.ReconcileResponse> reconcile(@PathVariable("runId") String runId,
                                                         @RequestBody Api.ReconcileRequest request) {
+        authorizer.check(AllocationAuthorizer.Action.RECONCILE, runId);
         if (request.reference() == null || request.reference().path() == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "reference.path is required");
         }
@@ -110,7 +131,7 @@ public class AllocationController {
         }
         ReconcileCommand command = ReconcileCommand.builder()
                 .runId(runId)
-                .reference(Path.of(request.reference().path()))
+                .reference(dataset(AllocationDatasetResolver.Kind.REFERENCE, request.reference().path()))
                 .tolerance(request.tolerance())
                 .duplicatePolicy(policy(request.duplicatePolicy()))
                 .build();
@@ -126,6 +147,7 @@ public class AllocationController {
     @GetMapping("/runs/{runId}/explain")
     public ApiResponse<Api.ExplainResponse> explain(@PathVariable("runId") String runId,
                                                     @RequestParam Map<String, String> coord) {
+        authorizer.check(AllocationAuthorizer.Action.EXPLAIN, runId);
         Map<String, String> requested = new LinkedHashMap<>(coord);
         requested.remove("page");
         requested.remove("size");
@@ -138,8 +160,9 @@ public class AllocationController {
 
     @PostMapping("/runs/{runId}/cancel")
     public ApiResponse<Api.CancelResponse> cancel(@PathVariable("runId") String runId) {
-        // Status first: it is the only call that can distinguish "unknown run" (an error) from "nothing
-        // left to cancel" (an answer), and it must run before the stop order changes anything it reports.
+        authorizer.check(AllocationAuthorizer.Action.READ, runId);
+        authorizer.check(AllocationAuthorizer.Action.CANCEL, runId);
+        // Read status before issuing the stop order.
         RunView before = template.status(runId);
         boolean accepted = template.cancel(runId);
         return ApiResponse.ok(ApiMapper.cancel(runId, accepted, before));
@@ -164,6 +187,9 @@ public class AllocationController {
         boolean failOnMissing = options != null && Boolean.TRUE.equals(options.failOnMissingTarget());
         long maxRows = options == null || options.maxRowsInMemory() == null
                 ? properties.getMaxRowsInMemory() : options.maxRowsInMemory();
+        if (workers > properties.getWorkers() || maxRows > properties.getMaxRowsInMemory()) {
+            throw new AllocationException(ErrorCode.REQUEST_TOO_LARGE, "run exceeds configured HTTP resource limits");
+        }
 
         return RunCommand.builder()
                 .ruleCode(request.ruleCode())
@@ -173,14 +199,14 @@ public class AllocationController {
                 .build();
     }
 
-    private static AmountSource source(Api.SourceRequest source) {
-        String type = source.type() == null ? "" : source.type().toLowerCase();
+    private AmountSource source(Api.SourceRequest source) {
+        String type = source.type() == null ? "" : source.type().toLowerCase(Locale.ROOT);
         return switch (type) {
             case "csv" -> {
                 if (source.path() == null || source.path().isBlank()) {
                     throw new AllocationException(ErrorCode.RULE_INVALID, "source.path is required for csv");
                 }
-                yield new AmountSource.Csv(Path.of(source.path()));
+                yield new AmountSource.Csv(dataset(AllocationDatasetResolver.Kind.SOURCE, source.path()));
             }
             case "memory" -> {
                 if (source.rows() == null || source.rows().isEmpty()) {
@@ -194,12 +220,20 @@ public class AllocationController {
         };
     }
 
+    private Path dataset(AllocationDatasetResolver.Kind kind, String id) {
+        if (!DATASET_ID.matcher(id).matches()) {
+            throw new AllocationException(ErrorCode.RULE_INVALID, "CSV input must use a registered dataset ID");
+        }
+        return datasets.resolve(kind, id).orElseThrow(() ->
+                new AllocationException(ErrorCode.FORBIDDEN, "CSV dataset is unavailable to this caller"));
+    }
+
     private static Reconciler.DuplicatePolicy policy(String text) {
         if (text == null || text.isBlank()) {
             return Reconciler.DuplicatePolicy.AGGREGATE;
         }
         try {
-            return Reconciler.DuplicatePolicy.valueOf(text.trim().toUpperCase());
+            return Reconciler.DuplicatePolicy.valueOf(text.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "duplicatePolicy " + text
                     + " is not one of AGGREGATE, REJECT, REJECT_ACTUAL, REJECT_REFERENCE");

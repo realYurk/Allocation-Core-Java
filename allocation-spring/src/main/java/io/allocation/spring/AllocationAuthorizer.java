@@ -12,10 +12,9 @@ package io.allocation.spring;
  * and not in the kernel: the kernel has no notion of a principal, and inventing one it cannot verify would
  * be worse than admitting the boundary is here.
  *
- * <p><strong>In-process callers are not checked.</strong> A host that calls {@code AllocationTemplate}
- * from its own service code has already decided to trust that code; this interface governs the HTTP
- * surface. If a host needs the same rules for both, it calls {@code check} itself — one line, and it knows
- * who its caller is, which this interface does not.
+ * <p>The starter checks HTTP requests before resolving datasets or calling the engine. It also wraps its
+ * auto-configured {@code AllocationTemplate} when an authorizer is declared. A host-supplied template
+ * controls authorisation for its own in-process callers.
  *
  * <p>Throw {@link io.allocation.kernel.AllocationException} with
  * {@link io.allocation.kernel.ErrorCode#FORBIDDEN} to refuse. Any other exception is a 500, because a

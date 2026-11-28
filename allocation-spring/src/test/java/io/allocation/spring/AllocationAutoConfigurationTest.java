@@ -256,12 +256,38 @@ class AllocationAutoConfigurationTest {
                 .withConfiguration(AutoConfigurations.of(AllocationAutoConfiguration.class,
                         AllocationWebConfiguration.class))
                 .withPropertyValues("allocation.working-directory=" + directory,
-                        "allocation.rules-directory=" + directory)
+                        "allocation.rules-directory=" + directory,
+                        "allocation.web.enabled=true")
+                .withBean(AllocationAuthorizer.class, AllocationAuthorizer::permitAll)
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     assertNotNull(context.getBean(AllocationController.class));
                     assertNotNull(context.getBean(AllocationExceptionHandler.class));
                 });
+    }
+
+    @Test
+    void servletHostMustOptInAndSupplyAnAuthorizer() {
+        var web = new WebApplicationContextRunner().withConfiguration(
+                AutoConfigurations.of(AllocationAutoConfiguration.class, AllocationWebConfiguration.class));
+        web.run(context -> {
+            assertNotNull(context.getBean(AllocationTemplate.class));
+            assertFalse(context.containsBean("allocationController"));
+        });
+        web.withPropertyValues("allocation.web.enabled=true").run(context ->
+                assertTrue(context.getStartupFailure().getMessage().contains("requires an AllocationAuthorizer")));
+    }
+
+    @Test
+    void tenantHostCannotUseGlobalFileAliasesWithoutAnExplicitResolver() {
+        new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AllocationAutoConfiguration.class,
+                        AllocationWebConfiguration.class))
+                .withBean(io.allocation.kernel.service.TenantProvider.class, () -> () -> "tenant")
+                .withBean(AllocationAuthorizer.class, AllocationAuthorizer::permitAll)
+                .withPropertyValues("allocation.web.enabled=true", "allocation.web.csv-sources.batch=trusted")
+                .run(context -> assertTrue(context.getStartupFailure().getMessage()
+                        .contains("require an AllocationDatasetResolver")));
     }
 
     @Test

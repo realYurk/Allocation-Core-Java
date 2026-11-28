@@ -1,10 +1,17 @@
-# Everything the engine needs is these two directories. No workers, no queue size, no limits: every
-# remaining property has a default that is correct for a single-process deployment (docs/API.md §5).
+# The demo enables HTTP on loopback and registers its local CSV datasets.
 allocation:
   working-directory: ./target/example-work
   rules-directory: ./data/rules
+  web:
+    enabled: true
+    allow-unauthenticated: true
+    csv-sources:
+      sample-batch: ./data/rules
+    csv-references:
+      sample-reference: ./data/reference/results.csv
 
 server:
+  address: 127.0.0.1
   port: 8080
 
 # The metrics endpoint, so `curl localhost:8080/actuator/metrics/allocation.run.finished` works. The run

@@ -187,6 +187,12 @@ class AllocationIntegration {
 
 ## 2. REST 契约
 
+Starter 在默认配置下只提供 Java API。启用 `allocation.web.enabled=true` 后，宿主需注册一个
+`AllocationAuthorizer`，从自己的登录体系检查请求。仅在受信本地环境可显式设置
+`allocation.web.allow-unauthenticated=true`。示例服务使用该开关并绑定本机回环地址。
+
+HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 ID 为 1 至 128 个 ASCII 字母、数字、下划线或连字符，并以字母或数字开头。提交匹配 `allocation.web.csv-sources`，对账匹配 `allocation.web.csv-references`。宿主维护映射中的路径、规则和文件内容。ID 格式错误返回 `ALLOC_001`，未注册或不可访问返回 `ALLOC_010`。应用使用 `TenantProvider` 时，声明一个 `AllocationDatasetResolver` Bean 按当前调用方查找数据集并校验归属。该 Bean 也可用于对接数据目录。
+
 统一前缀 `/allocation`，统一响应包 `{ code, msg, data, traceId }`（与若依 `AjaxResult` 对齐）。
 认证交给宿主；本组件只要求 `AllocationAuthorizer` 被实现。
 
@@ -224,7 +230,7 @@ class AllocationIntegration {
 ```json
 {
   "ruleCode": "cost-center-2026-01",
-  "source": { "type":"csv", "path":"/data/2026-01/amounts.csv" },
+  "source": { "type":"csv", "path":"january-batch" },
   "idempotencyKey": "2026-01-cost-center",
   "options": { "workers": 4, "retainLines": false, "failOnMissingTarget": false }
 }
@@ -271,7 +277,7 @@ class AllocationIntegration {
 ### 2.5 `POST /allocation/runs/{runId}/reconcile`
 
 ```json
-{ "reference": { "type":"csv", "path":"/data/reference/2026-01.csv" },
+{ "reference": { "type":"csv", "path":"january-reference" },
   "tolerance": "0",
   "duplicatePolicy": "AGGREGATE" }
 ```
@@ -444,6 +450,13 @@ allocation:
   max-rows-in-memory: 250000           # 阶段缓冲区溢写阈值，决定峰值堆
   queue-capacity: 16                   # 准入上限，满了返回 ALLOC_007
   recover-interrupted-runs: false      # 启动时把上个进程遗留的 RUNNING/PENDING 钉成 FAILED(ALLOC_012)
+  web:
+    enabled: false                     # 开启后配置 AllocationAuthorizer
+    allow-unauthenticated: false        # 可信本机演示可显式关闭授权要求
+    csv-sources:                       # 可选，将批次 ID 映射到服务器文件夹
+      january-batch: /data/2026-01
+    csv-references:                    # 可选，将参考 ID 映射到服务器 CSV
+      january-reference: /data/reference/2026-01.csv
   metrics:
     enabled: true                      # 有 MeterRegistry 时上报运行指标；见 §5.1
 ```
@@ -451,6 +464,8 @@ allocation:
 `auto` 选择唯一或首选的 `DataSource`，完全没有数据源时使用内存。生产环境可设为 `jdbc`，
 缺少数据源或存在歧义时启动失败。多数据源环境可通过 `data-source-bean-name` 指定分摊专用数据源。
 宿主自行注册的 `RunRepository` 优先使用。
+
+HTTP 提交可以下调单次运行的 `options.workers` 与 `options.maxRowsInMemory`。超出宿主的 `allocation.workers` 或 `allocation.max-rows-in-memory` 返回 `ALLOC_007`。Java API 保留宿主对执行参数的控制。
 
 `recover-interrupted-runs` 默认关闭：只有"一个进程独占数据库"时，"早于本次启动"才等于"没人管了"。
 单实例部署（绝大多数若依场景）可以打开；多实例部署打开它，会把另一个实例正在跑的 run 在纸面上判死。
@@ -565,8 +580,7 @@ SPI 原则：**默认实现必须能在空配置下工作**；宿主替换不应
 > [示例应用](../allocation-example/README.md)展示了 Spring 自动装配、两阶段规则、总额和决策链，以及冻结结果对账。
 
 1. `mvn install` 组件（或用企业私服坐标）
-2. 在业务模块 `pom.xml` 加入 `allocation-spring`（自带 `spring-boot-starter-web` 传递依赖；只要引擎不要
-   REST，就只引 `allocation-kernel`）
+2. 在 Spring Boot 4.2 业务模块的 `pom.xml` 加入 `allocation-spring`，注入 Java API。使用 REST 时再按 §2 启用。纯 Java 项目可只引入 `allocation-kernel`。
 3. 执行 `ddl/allocation-mysql8.sql`（5 张表）
 4. `application.yml` 加 `allocation:` 段（可全部省略）
 5. 准备规则 JSON：放进 `allocation.rules-directory`，文件名即规则码（`<ruleCode>.json`）；
@@ -612,7 +626,7 @@ SPI 原则：**默认实现必须能在空配置下工作**；宿主替换不应
 
 | 项 | 承诺 |
 |---|---|
-| Spring Boot | 3.2+ / 4.x 均可（不锁版本，只依赖 `jakarta.*`） |
+| Spring Boot | Starter 在 4.2.0 上构建并验证。内核与 Spring 独立。 |
 | JDK | 21（最低 17，若使用 17 需关闭虚拟线程特性） |
 | MyBatis | 3.5.x；同时提供无持久化模式（纯内存） |
 | 数据库 | MySQL 8 / PostgreSQL 15+；Oracle 提供 DDL 但不承诺性能 |

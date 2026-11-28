@@ -34,6 +34,10 @@ public final class AuthorizingAllocationTemplate implements AllocationTemplate, 
         this.authorizer = authorizer == null ? AllocationAuthorizer.permitAll() : authorizer;
     }
 
+    AllocationTemplate delegateWhenGuardedBy(AllocationAuthorizer requestAuthorizer) {
+        return authorizer == requestAuthorizer ? delegate : this;
+    }
+
     @Override
     public Preview preview(PreviewCommand command) {
         authorizer.check(AllocationAuthorizer.Action.PREVIEW, null);

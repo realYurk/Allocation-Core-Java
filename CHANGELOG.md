@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- Starter 升级到 Spring Boot 4.2.0，Java 仍以 21 为基线。
+- REST 改为显式启用，并在解析数据集前检查授权。HTTP 的 CSV `path` 使用宿主注册的 ID，调用方的 worker 与阶段缓冲区上限由宿主控制。
 - Spring Starter 在宿主未安装 Micrometer 时自动跳过指标装配。
 - JDBC 核对查询返回的租户和幂等键。MySQL 新库精确区分大小写、重音及尾随空格，现有库需执行 `ddl/migrations/002-mysql-exact-identities.sql`。
 - 规则支持从驱动行动态取得 SKU、门店等目标。新增公司与月份隔离的 SKU 快速接入示例，费用表可省略由规则生成的 SKU 列。

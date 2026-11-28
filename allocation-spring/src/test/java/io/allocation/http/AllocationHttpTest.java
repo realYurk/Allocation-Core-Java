@@ -1,16 +1,26 @@
 package io.allocation.http;
 
+import io.allocation.kernel.AllocationException;
+import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.service.InMemoryRunRepository;
 import io.allocation.kernel.service.RunRepository;
+import io.allocation.kernel.service.TenantProvider;
+import io.allocation.spring.AllocationAuthorizer;
+import io.allocation.spring.AllocationDatasetResolver;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -83,10 +93,27 @@ class AllocationHttpTest {
 
         static final java.util.concurrent.atomic.AtomicReference<String> TENANT =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        static final AtomicBoolean DENY_SUBMIT = new AtomicBoolean();
 
-        @org.springframework.context.annotation.Bean
-        io.allocation.kernel.service.TenantProvider tenantProvider() {
+        @Bean
+        TenantProvider tenantProvider() {
             return TENANT::get;
+        }
+
+        @Bean
+        AllocationAuthorizer allocationAuthorizer() {
+            return (action, runId) -> {
+                if (action == AllocationAuthorizer.Action.SUBMIT && DENY_SUBMIT.get()) {
+                    throw new AllocationException(ErrorCode.FORBIDDEN, "submission denied");
+                }
+            };
+        }
+
+        @Bean
+        AllocationDatasetResolver allocationDatasets() {
+            return (kind, id) -> kind == AllocationDatasetResolver.Kind.SOURCE
+                    && id.equals("batch") && !"globex".equals(TENANT.get())
+                    ? Optional.of(HOME) : Optional.empty();
         }
     }
 
@@ -94,10 +121,30 @@ class AllocationHttpTest {
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("allocation.rules-directory", () -> HOME.toString());
         registry.add("allocation.working-directory", () -> HOME.resolve("work").toString());
+        registry.add("allocation.web.enabled", () -> true);
+        registry.add("allocation.workers", () -> 2);
     }
 
-    @Autowired
-    private TestRestTemplate rest;
+    @Value("${local.server.port}")
+    private int port;
+
+    private RestTestClient client() {
+        return RestTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+    }
+
+    private <T> ResponseEntity<T> get(String uri, Class<T> type, Object... variables) {
+        var result = client().get().uri(uri, variables).exchange().expectBody(type).returnResult();
+        return new ResponseEntity<>(result.getResponseBody(), result.getStatus());
+    }
+
+    private <T> ResponseEntity<T> post(String uri, Object body, Class<T> type, Object... variables) {
+        var request = client().post().uri(uri, variables);
+        if (body != null) {
+            request.body(body);
+        }
+        var result = request.exchange().expectBody(type).returnResult();
+        return new ResponseEntity<>(result.getResponseBody(), result.getStatus());
+    }
 
     @Autowired
     private RunRepository repository;
@@ -118,7 +165,7 @@ class AllocationHttpTest {
 
     @Test
     void theWholeContractWorksOverARealSocket() {
-        ResponseEntity<Map> preview = rest.postForEntity("/allocation/preview", Map.of(
+        ResponseEntity<Map> preview = post("/allocation/preview", Map.of(
                 "ruleCode", "rule",
                 "explain", true,
                 "rows", java.util.List.of(Map.of(
@@ -133,9 +180,9 @@ class AllocationHttpTest {
         assertEquals("50.00", lines.get(0).get("amount"));
         assertEquals(Boolean.TRUE, ((Map<String, Object>) data.get("conservation")).get("balanced"));
 
-        ResponseEntity<Map> submitted = rest.postForEntity("/allocation/runs", Map.of(
+        ResponseEntity<Map> submitted = post("/allocation/runs", Map.of(
                 "ruleCode", "rule",
-                "source", Map.of("type", "csv", "path", HOME.toString()),
+                "source", Map.of("type", "csv", "path", "batch"),
                 "idempotencyKey", "http-1",
                 "options", Map.of("workers", 2)), Map.class);
 
@@ -146,7 +193,7 @@ class AllocationHttpTest {
 
         awaitPublished(runId);
 
-        ResponseEntity<Map> result = rest.getForEntity("/allocation/runs/{id}/result?page=1&size=10", Map.class,
+        ResponseEntity<Map> result = get("/allocation/runs/{id}/result?page=1&size=10", Map.class,
                 runId);
         assertEquals(HttpStatus.OK, result.getStatusCode());
         Map<String, Object> resultData = (Map<String, Object>) result.getBody().get("data");
@@ -156,17 +203,17 @@ class AllocationHttpTest {
 
     @Test
     void anOversizePageIsRefusedByTheServingContainer() {
-        ResponseEntity<Map> response = rest.getForEntity("/allocation/runs/{id}/result?size=999999", Map.class,
+        ResponseEntity<Map> response = get("/allocation/runs/{id}/result?size=999999", Map.class,
                 "01ANY");
 
-        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, response.getStatusCode());
+        assertEquals(413, response.getStatusCode().value());
         assertEquals("ALLOC_007", response.getBody().get("errorCode"));
         assertNotNull(response.getBody().get("traceId"));
     }
 
     @Test
     void anUnknownRunIsANotFoundWithAStableCode() {
-        ResponseEntity<Map> response = rest.getForEntity("/allocation/runs/{id}", Map.class, "01MISSING");
+        ResponseEntity<Map> response = get("/allocation/runs/{id}", Map.class, "01MISSING");
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertEquals("ALLOC_014", response.getBody().get("errorCode"));
@@ -178,9 +225,9 @@ class AllocationHttpTest {
         // repository, and this proves it reaches the socket as a 404 rather than as somebody else's data.
         HttpApplication.TENANT.set("acme");
         try {
-            ResponseEntity<Map> submitted = rest.postForEntity("/allocation/runs", Map.of(
+            ResponseEntity<Map> submitted = post("/allocation/runs", Map.of(
                     "ruleCode", "rule",
-                    "source", Map.of("type", "csv", "path", HOME.toString()),
+                    "source", Map.of("type", "csv", "path", "batch"),
                     "idempotencyKey", "tenant-1"), Map.class);
             assertEquals(HttpStatus.ACCEPTED, submitted.getStatusCode(), String.valueOf(submitted.getBody()));
             String runId = (String) ((Map<String, Object>) submitted.getBody().get("data")).get("runId");
@@ -188,30 +235,47 @@ class AllocationHttpTest {
 
             HttpApplication.TENANT.set("globex");
 
-            ResponseEntity<Map> status = rest.getForEntity("/allocation/runs/{id}", Map.class, runId);
+            ResponseEntity<Map> status = get("/allocation/runs/{id}", Map.class, runId);
             assertEquals(HttpStatus.NOT_FOUND, status.getStatusCode(),
                     "another company's run must not be readable, and must not be distinguishable from absent");
             assertEquals("ALLOC_014", status.getBody().get("errorCode"));
 
-            ResponseEntity<Map> result = rest.getForEntity("/allocation/runs/{id}/result", Map.class, runId);
+            ResponseEntity<Map> result = get("/allocation/runs/{id}/result", Map.class, runId);
             assertEquals(HttpStatus.NOT_FOUND, result.getStatusCode(),
                     "the ledger and the results hang off the run, so they are unreachable without it");
+            ResponseEntity<Map> denied = post("/allocation/runs", Map.of("ruleCode", "rule",
+                    "source", Map.of("type", "csv", "path", "batch")), Map.class);
+            assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
         } finally {
             HttpApplication.TENANT.set(null);
         }
     }
 
     @Test
+    void rejectsAnUnauthorizedSubmissionBeforeResolvingTheDataset() {
+        HttpApplication.DENY_SUBMIT.set(true);
+        try {
+            var denied = post("/allocation/runs", Map.of("ruleCode", "rule",
+                    "source", Map.of("type", "csv", "path", "unknown")), Map.class);
+            assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
+            assertEquals("ALLOC_010", denied.getBody().get("errorCode"));
+            assertEquals("ALLOC_010 submission denied", denied.getBody().get("msg"));
+        } finally {
+            HttpApplication.DENY_SUBMIT.set(false);
+        }
+    }
+
+    @Test
     void cancellingAFinishedRunIsAnAnswerNotAnError() {
-        ResponseEntity<Map> submitted = rest.postForEntity("/allocation/runs", Map.of(
+        ResponseEntity<Map> submitted = post("/allocation/runs", Map.of(
                 "ruleCode", "rule",
-                "source", Map.of("type", "csv", "path", HOME.toString())), Map.class);
+                "source", Map.of("type", "csv", "path", "batch")), Map.class);
         String runId = (String) ((Map<String, Object>) submitted.getBody().get("data")).get("runId");
         awaitTerminal(runId);
 
         // A finished run cannot be stopped; the answer is a body, not an error. Stopping a live one is
         // covered deterministically at the service layer, where the run can be parked mid-flight.
-        ResponseEntity<Map> cancelled = rest.postForEntity("/allocation/runs/{id}/cancel", null, Map.class, runId);
+        ResponseEntity<Map> cancelled = post("/allocation/runs/{id}/cancel", null, Map.class, runId);
         assertEquals(HttpStatus.OK, cancelled.getStatusCode());
         assertEquals(Boolean.FALSE, ((Map<String, Object>) cancelled.getBody().get("data")).get("accepted"));
     }
@@ -232,7 +296,7 @@ class AllocationHttpTest {
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
         Map<String, Object> data = Map.of();
         while (System.nanoTime() < deadline) {
-            ResponseEntity<Map> status = rest.getForEntity("/allocation/runs/{id}", Map.class, runId);
+            ResponseEntity<Map> status = get("/allocation/runs/{id}", Map.class, runId);
             assertEquals(HttpStatus.OK, status.getStatusCode());
             data = (Map<String, Object>) status.getBody().get("data");
             String state = (String) data.get("status");

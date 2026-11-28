@@ -44,6 +44,8 @@ java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allo
 | Spring Boot 应用 | 添加 `io.allocation:allocation-spring:1.0.0-SNAPSHOT`，注入 `AllocationTemplate`，通过配置目录或 `RuleResolver` 提供规则。 |
 | 从旧系统迁移 | 用相同业务坐标跑一批数据，调用 `reconcile` 对比旧系统金额，调用 `explain` 追溯差异的来源与尾差。 |
 
+Starter 默认提供 Java API。需要 HTTP 时显式启用 REST、接入授权，并注册可用的数据集。 [REST 接入契约](docs/API.md#2-rest-契约)
+
 在本机接入其他 Maven 工程前，执行 `mvn -pl allocation-spring -am install -DskipTests` 安装上述 SNAPSHOT。
 按业务 JSON 配置维度、分组、层级与筛选、目标、驱动权重和阶段路由。
 参见[两阶段规则](allocation-example/data/rules/cost-allocation.json)和[Java 及 Spring 接入指南](docs/API.md#1-java-侧入口推荐用法)。
@@ -90,7 +92,7 @@ Either alone would be self-verification; together they are evidence. See [`docs/
 |---|---|---|
 | `allocation-kernel` | parser, planner, executor, evidence, reconciliation, service layer, CLI | **JDK only** |
 | `allocation-conformance` | golden corpus + differential harness (the acceptance gate) | kernel, JUnit |
-| `allocation-spring` | Spring Boot 3.2 starter + REST binding (`/allocation/**`) | kernel, spring-boot-web |
+| `allocation-spring` | Spring Boot 4.2 starter with optional REST binding (`/allocation/**`) | kernel, spring-boot-webmvc |
 | `allocation-bench` | JMH baselines for the hot path; never on a host's classpath | kernel, JMH |
 | `allocation-example` | a runnable host app: two-pass overhead allocation, zero config, demo at startup | spring, boot-web |
 

@@ -3,7 +3,8 @@ package io.allocation.example;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -45,10 +46,31 @@ class ExampleApplicationTest {
         registry.add("allocation.working-directory", () -> SANDBOX.resolve("work").toString());
         registry.add("allocation.rules-directory", () -> SANDBOX.resolve("data/rules").toString());
         registry.add("example.reference", () -> SANDBOX.resolve("data/reference/results.csv").toString());
+        registry.add("allocation.web.csv-sources.sample-batch", () -> SANDBOX.resolve("data/rules").toString());
+        registry.add("allocation.web.csv-references.sample-reference",
+                () -> SANDBOX.resolve("data/reference/results.csv").toString());
     }
 
-    @Autowired
-    private TestRestTemplate rest;
+    @Value("${local.server.port}")
+    private int port;
+
+    private RestTestClient client() {
+        return RestTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+    }
+
+    private <T> ResponseEntity<T> get(String uri, Class<T> type, Object... variables) {
+        var result = client().get().uri(uri, variables).exchange().expectBody(type).returnResult();
+        return new ResponseEntity<>(result.getResponseBody(), result.getStatus());
+    }
+
+    private <T> ResponseEntity<T> post(String uri, Object body, Class<T> type, Object... variables) {
+        var request = client().post().uri(uri, variables);
+        if (body != null) {
+            request.body(body);
+        }
+        var result = request.exchange().expectBody(type).returnResult();
+        return new ResponseEntity<>(result.getResponseBody(), result.getStatus());
+    }
 
     @Autowired
     private ExampleRun state;
@@ -58,7 +80,7 @@ class ExampleApplicationTest {
         String runId = state.runId();
         assertNotNull(runId, "the demo runner must have submitted a run at startup");
 
-        ResponseEntity<Map> status = rest.getForEntity("/allocation/runs/{id}", Map.class, runId);
+        ResponseEntity<Map> status = get("/allocation/runs/{id}", Map.class, runId);
         assertEquals(HttpStatus.OK, status.getStatusCode());
         Map<String, Object> body = data(status);
         assertEquals("PUBLISHED", body.get("status"));
@@ -67,7 +89,7 @@ class ExampleApplicationTest {
         assertEquals(16, ((Number) progress.get("pools")).intValue(),
                 "4 pools in the first pass, 12 in the second");
 
-        ResponseEntity<Map> page = rest.getForEntity(
+        ResponseEntity<Map> page = get(
                 "/allocation/runs/{id}/result?page=1&size=10", Map.class, runId);
         Map<String, Object> result = data(page);
         assertEquals(36, ((Number) result.get("total")).intValue());
@@ -81,7 +103,7 @@ class ExampleApplicationTest {
 
     @Test
     void previewCountsTheTwoPassesOnce() {
-        ResponseEntity<Map> response = rest.postForEntity("/allocation/preview", Map.of(
+        ResponseEntity<Map> response = post("/allocation/preview", Map.of(
                 "ruleCode", "cost-allocation",
                 "rows", List.of(Map.of(
                         "coord", Map.of("period", "2026-01", "plant", "P1", "dept", "TOTAL", "account", "OVERHEAD"),
@@ -96,9 +118,9 @@ class ExampleApplicationTest {
 
     @Test
     void theShippedReferenceStillMatches() {
-        ResponseEntity<Map> reconciled = rest.postForEntity("/allocation/runs/{id}/reconcile",
+        ResponseEntity<Map> reconciled = post("/allocation/runs/{id}/reconcile",
                 Map.of("reference", Map.of("type", "csv",
-                        "path", SANDBOX.resolve("data/reference/results.csv").toString())),
+                        "path", "sample-reference")),
                 Map.class, state.runId());
 
         assertEquals(HttpStatus.OK, reconciled.getStatusCode(),
@@ -111,10 +133,10 @@ class ExampleApplicationTest {
 
     @Test
     void resubmittingTheSameKeyIsAReplayOfTheSameRun() {
-        ResponseEntity<Map> submitted = rest.postForEntity("/allocation/runs", Map.of(
+        ResponseEntity<Map> submitted = post("/allocation/runs", Map.of(
                 "ruleCode", "cost-allocation",
                 "source", Map.of("type", "csv",
-                        "path", SANDBOX.resolve("data/rules").toString()),
+                        "path", "sample-batch"),
                 "idempotencyKey", "example-demo"), Map.class);
 
         // 202, because a submission is queued: the same answer for a first submission and a replay.
@@ -130,7 +152,7 @@ class ExampleApplicationTest {
         // Actuator is on this module's classpath and nothing else was configured, so this asserts the
         // whole optional path at once: the auto-configuration found the MeterRegistry, the listener was
         // composed into the engine, and the demo run's publish is visible where an operator looks.
-        ResponseEntity<Map> response = rest.getForEntity(
+        ResponseEntity<Map> response = get(
                 "/actuator/metrics/allocation.run.finished?tag=outcome:published", Map.class);
         assertEquals(HttpStatus.OK, response.getStatusCode(), String.valueOf(response.getBody()));
 

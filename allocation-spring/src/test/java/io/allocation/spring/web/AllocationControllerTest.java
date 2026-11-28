@@ -100,6 +100,9 @@ class AllocationControllerTest {
         AllocationProperties properties = new AllocationProperties();
         properties.setWorkingDirectory(directory.resolve("work"));
         properties.setRulesDirectory(directory);
+        properties.setWorkers(2);
+        properties.getWeb().setCsvSources(Map.of("batch", directory));
+        properties.getWeb().setCsvReferences(Map.of("reference", directory.resolve("reference.csv")));
         return MockMvcBuilders
                 .standaloneSetup(new AllocationController(engine, properties))
                 .setControllerAdvice(new AllocationExceptionHandler())
@@ -110,7 +113,7 @@ class AllocationControllerTest {
         return """
                 {"ruleCode":"rule","source":{"type":"csv","path":%s},"idempotencyKey":%s,
                  "options":{"workers":2,"retainLines":true}}
-                """.formatted(json(directory.toString()), key == null ? "null" : json(key));
+                """.formatted(json("batch"), key == null ? "null" : json(key));
     }
 
     private static String json(String value) {
@@ -225,7 +228,7 @@ class AllocationControllerTest {
     @Test
     void submitWithAnUnknownRuleIsBadRequest() throws Exception {
         mvc.perform(post("/allocation/runs").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"ruleCode\":\"nope\",\"source\":{\"type\":\"csv\",\"path\":\"/tmp\"}}"))
+                        .content("{\"ruleCode\":\"nope\",\"source\":{\"type\":\"csv\",\"path\":\"batch\"}}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("ALLOC_001"));
     }
@@ -304,8 +307,7 @@ class AllocationControllerTest {
 
         mvc.perform(post("/allocation/runs/{runId}/reconcile", runId)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reference\":{\"type\":\"csv\",\"path\":" + json(reference.toString())
-                                + "},\"tolerance\":\"0\"}"))
+                        .content("{\"reference\":{\"type\":\"csv\",\"path\":\"reference\"},\"tolerance\":\"0\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DIFFERENCES"))
                 .andExpect(jsonPath("$.data.matched").value(1))
@@ -321,11 +323,36 @@ class AllocationControllerTest {
     void reconcileRejectsAnUnknownDuplicatePolicy() throws Exception {
         mvc.perform(post("/allocation/runs/{runId}/reconcile", "any")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reference\":{\"type\":\"csv\",\"path\":\"/tmp/r.csv\"},"
+                        .content("{\"reference\":{\"type\":\"csv\",\"path\":\"reference\"},"
                                 + "\"duplicatePolicy\":\"MERGE\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("ALLOC_001"))
                 .andExpect(jsonPath("$.msg").value(org.hamcrest.Matchers.containsString("AGGREGATE")));
+    }
+
+    @Test
+    void acceptsOnlyRegisteredDatasetIdsForTheRequestedOperation() throws Exception {
+        mvc.perform(post("/allocation/runs").contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody(null).replace(json("batch"), json(directory.toString()))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("ALLOC_001"));
+        mvc.perform(post("/allocation/runs").contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody(null).replace(json("batch"), json("reference"))))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/allocation/runs/{runId}/reconcile", "any").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reference\":{\"type\":\"csv\",\"path\":\"batch\"}}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void httpRunCannotIncreaseTheHostsWorkerOrMemoryBudget() throws Exception {
+        mvc.perform(post("/allocation/runs").contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody(null).replace("\"workers\":2", "\"workers\":3")))
+                .andExpect(status().is(413))
+                .andExpect(jsonPath("$.errorCode").value("ALLOC_007"));
+        mvc.perform(post("/allocation/runs").contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody(null).replace("\"workers\":2", "\"maxRowsInMemory\":9223372036854775807")))
+                .andExpect(status().is(413));
     }
 
     // ---------------------------------------------------------------- cancel

@@ -1,8 +1,7 @@
 # allocation-example
 
-A small host application that uses the engine the way a real backend would: two passes of cost
-allocation over a rule file and two CSVs, served over HTTP, with no configuration beyond two directory
-paths.
+A small host application that runs two passes of cost allocation over a rule file and CSVs.
+It ships with a local HTTP configuration and registered sample datasets.
 
 ```bash
 mvn -pl allocation-example -am package -DskipTests
@@ -56,6 +55,10 @@ Datasets resolve relative to the rule file, which is why the CSVs sit beside it.
 
 ## The HTTP surface
 
+The example explicitly enables REST on the loopback address and registers `sample-batch` and
+`sample-reference`. In an application that enables REST for other callers, supply an
+`AllocationAuthorizer` and register the datasets they can access.
+
 ```bash
 # what happened
 curl -s localhost:8080/allocation/runs/<runId>
@@ -64,14 +67,12 @@ curl -s localhost:8080/allocation/runs/<runId>
 curl -s 'localhost:8080/allocation/runs/<runId>/result?page=1&size=10'
 
 # why one coordinate got its number, stage by stage
-curl -s -X POST localhost:8080/allocation/runs/<runId>/explain \
-     -H 'Content-Type: application/json' \
-     -d '{"coord":{"period":"2026-01","plant":"P1","dept":"ASSEMBLY","account":"MATERIAL"}}'
+curl -s 'localhost:8080/allocation/runs/<runId>/explain?period=2026-01&plant=P1&dept=ASSEMBLY&account=MATERIAL'
 
 # run it yourself, with an idempotency key
 curl -s -X POST localhost:8080/allocation/runs -H 'Content-Type: application/json' -d '{
   "ruleCode": "cost-allocation",
-  "source": {"type": "csv", "path": "data/rules"},
+  "source": {"type": "csv", "path": "sample-batch"},
   "idempotencyKey": "my-key"
 }'
 ```
@@ -103,9 +104,9 @@ It is three claims made executable.
    none of the engine's beans, so everything here arrived through `AutoConfiguration.imports`. Drop the
    dependency into a backend whose base package is `com.ruoyi` and this is the situation you are in. If the
    starter ever depended on being scanned, this module would stop starting.
-2. **No configuration is required.** `application.yml` sets two directories and nothing else: workers,
-   queue size, memory budget, page limits and every other property have defaults that are correct for a
-   single process (`docs/API.md` §5).
+2. **The demo starts with its supplied settings.** `application.yml` sets the directories, enables
+   REST on loopback, and registers the sample datasets. Workers, queue size, and memory budget use the
+   standard defaults (`docs/API.md` §5).
 3. **The answer is reproducible.** `data/reference/results.csv` is this rule's output as first produced,
    and the demo reconciles against it at startup. If a change to the engine moves one of those 36 amounts by
    one cent, the demo says `status=DIFF` instead of printing new numbers — the same call a migrating team

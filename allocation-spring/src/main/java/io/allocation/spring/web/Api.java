@@ -25,7 +25,7 @@ public final class Api {
     }
 
     /** Synchronous what-if. */
-    public record PreviewRequest(String ruleCode, List<RowRequest> rows, boolean explain) {
+    public record PreviewRequest(String ruleCode, List<RowRequest> rows, Boolean explain) {
     }
 
     /** Why one coordinate received what it received. */
@@ -52,7 +52,7 @@ public final class Api {
 
     // ---------------------------------------------------------------- runs
 
-    /** Where the amounts come from. {@code type} is {@code csv} or {@code memory}. */
+    /** Where the amounts come from. For {@code csv}, {@code path} is a registered dataset ID. */
     public record SourceRequest(String type, String path, List<RowRequest> rows) {
     }
 

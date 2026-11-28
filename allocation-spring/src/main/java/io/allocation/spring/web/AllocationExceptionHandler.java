@@ -30,7 +30,7 @@ import java.util.Map;
  * <p>{@code ALLOC_009} adds one thing the other codes do not: the trace id is already in the envelope of
  * every response, so an incident report can be matched to a log line without the class having to log.
  */
-@RestControllerAdvice
+@RestControllerAdvice(assignableTypes = AllocationController.class)
 public class AllocationExceptionHandler {
 
     @ExceptionHandler(AllocationException.class)
@@ -91,10 +91,10 @@ public class AllocationExceptionHandler {
         return switch (code) {
             case RULE_INVALID, AMOUNT_OUT_OF_RANGE -> HttpStatus.BAD_REQUEST;
             case CONSERVATION_FAILED, NO_ELIGIBLE_DRIVERS, IDEMPOTENCY_UNVERIFIABLE ->
-                    HttpStatus.UNPROCESSABLE_ENTITY;
+                    HttpStatus.UNPROCESSABLE_CONTENT;
             case IDEMPOTENCY_CONFLICT, RESULT_NOT_PUBLISHED, CANCELLED, ABANDONED, INPUT_CHANGED ->
                     HttpStatus.CONFLICT;
-            case REQUEST_TOO_LARGE -> HttpStatus.PAYLOAD_TOO_LARGE;
+            case REQUEST_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE;
             case TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
             case SERVICE_CLOSED -> HttpStatus.SERVICE_UNAVAILABLE;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
