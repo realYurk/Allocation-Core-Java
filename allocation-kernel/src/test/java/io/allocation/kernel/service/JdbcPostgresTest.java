@@ -65,8 +65,8 @@ class JdbcPostgresTest {
     }
 
     @Test
-    void reconcilesAndPagesEverySparseResultExactlyOnce() throws IOException {
-        JdbcServiceTest.assertSparseResultPages(directory, repository);
+    void reconcilesAndPagesEverySparseResultExactlyOnce() throws IOException, SQLException {
+        JdbcServiceTest.assertSparseResultPages(directory, repository, dataSource);
     }
 
     @Test

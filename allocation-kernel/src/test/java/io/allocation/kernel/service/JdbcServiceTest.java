@@ -2,6 +2,8 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.exec.RunSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,8 +106,8 @@ class JdbcServiceTest {
     }
 
     @Test
-    void readsSparseResultSequencesByRowPositionAndReconcilesEveryRowOnce() throws IOException {
-        assertSparseResultPages(directory, repository);
+    void readsSparseResultSequencesByRowPositionAndReconcilesEveryRowOnce() throws IOException, SQLException {
+        assertSparseResultPages(directory, repository, database);
     }
 
     @Test
@@ -136,7 +139,8 @@ class JdbcServiceTest {
         assertEquals(0, repository.resultCount(run.runId()));
     }
 
-    static void assertSparseResultPages(Path folder, JdbcRunRepository store) throws IOException {
+    static void assertSparseResultPages(Path folder, JdbcRunRepository store, DataSource dataSource)
+            throws IOException, SQLException {
         Files.writeString(folder.resolve("rule.json"), RULE);
         var amounts = new StringBuilder("plant,account,amount\n");
         var drivers = new StringBuilder("plant,account,weight\n");
@@ -159,6 +163,7 @@ class JdbcServiceTest {
                     .source(new AmountSource.Csv(folder)).build());
             engine.await(run.runId(), Duration.ofSeconds(30));
 
+            assertEquals(6_000L, storedResultCount(dataSource, run.runId()));
             assertEquals("P10000", engine.result(run.runId(), 1, 2).lines().getFirst().coord().get("plant"));
             assertEquals("P10001", engine.result(run.runId(), 2, 2).lines().getFirst().coord().get("plant"));
             assertEquals("P12999", engine.result(run.runId(), 3000, 2).lines().getFirst().coord().get("plant"));
@@ -330,6 +335,7 @@ class JdbcServiceTest {
         assertTrue(repository.pools(runId).isEmpty());
         assertTrue(repository.lines(runId).isEmpty());
         assertEquals(0, repository.resultCount(runId));
+        assertNull(storedResultCount(database, runId));
     }
 
     @Test
@@ -356,6 +362,62 @@ class JdbcServiceTest {
         assertEquals(2, template.result(runId, 2, 10).total());
     }
 
+    @Test
+    void publishedCountDistinguishesStoredRowsFromProducedRows() throws SQLException {
+        String retained = submit();
+        String discarded = submitWithoutDetails();
+
+        assertEquals(2L, storedResultCount(database, retained));
+        assertEquals(0L, storedResultCount(database, discarded));
+        assertEquals(2L, template.status(discarded).progress().rows());
+        assertEquals(0, template.result(discarded, 1, 10).total());
+        assertTrue(template.result(discarded, 1, 10).lines().isEmpty());
+    }
+
+    @Test
+    void migrationLeavesHistoricCountsUnknownAndReadsTheActualRows() throws IOException, SQLException {
+        String retained = submit();
+        String discarded = submitWithoutDetails();
+        executeSql("ALTER TABLE allocation_run DROP COLUMN result_count");
+        Path migration = Path.of("..", "ddl", "migrations", "004-jdbc-result-count.sql");
+        for (String sql : SchemaFixture.statements(Files.readString(migration))) {
+            executeSql(sql);
+        }
+
+        assertEquals(2, template.result(retained, 1, 10).total());
+        assertEquals(2, template.result(retained, 3, 10).total());
+        assertEquals(0, template.result(discarded, 1, 10).total());
+        assertEquals(2L, template.status(discarded).progress().rows());
+        assertNull(storedResultCount(database, retained));
+        assertNull(storedResultCount(database, discarded));
+    }
+
+    @Test
+    void successfulBulkImportInvalidatesThePublishedCountInTheSameTransaction() throws SQLException {
+        String runId = submitWithoutDetails();
+        assertEquals(0L, storedResultCount(database, runId));
+
+        var imported = new RunSink.ResultLine("st1", "imported", new Coord(new String[]{"P1", "A1"}), 50_00L);
+        repository.saveResults(runId, List.of(imported));
+
+        assertNull(storedResultCount(database, runId));
+        RunResult result = template.result(runId, 1, 10);
+        assertEquals(1, result.total());
+        assertEquals("50.00", result.lines().getFirst().amount().format());
+    }
+
+    private static Long storedResultCount(DataSource dataSource, String runId) throws SQLException {
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement("SELECT result_count FROM allocation_run WHERE run_id = ?")) {
+            statement.setString(1, runId);
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next(), "missing run " + runId);
+                long count = result.getLong(1);
+                return result.wasNull() ? null : count;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Submits a run over the files currently on disk and waits for it to reach a terminal state. */
@@ -363,6 +425,15 @@ class JdbcServiceTest {
         AllocationTemplate.SubmitResult submitted = template.submit(RunCommand.builder()
                 .ruleCode("rule")
                 .source(new AmountSource.Csv(directory))
+                .build());
+        return awaitTerminal(submitted.runId());
+    }
+
+    private String submitWithoutDetails() {
+        var submitted = template.submit(RunCommand.builder()
+                .ruleCode("rule")
+                .source(new AmountSource.Csv(directory))
+                .options(new RunCommand.Options(1, false, false))
                 .build());
         return awaitTerminal(submitted.runId());
     }

@@ -25,7 +25,7 @@ import java.util.function.Function;
  * <p>{@code allocation_run} stores run metadata, {@code allocation_pool} records conservation,
  * {@code allocation_line} records allocation decisions, and {@code allocation_result} stores outputs.
  *
- * <p>Three properties are enforced here rather than trusted to the caller:
+ * <p>The repository enforces these properties:
  *
  * <ul>
  *   <li><b>Idempotency is a constraint, not a cache.</b> Inserting a run with an
@@ -45,10 +45,9 @@ import java.util.function.Function;
  *       through a run that was already resolved.</li>
  * </ul>
  *
- * <p>Transaction scope is one artefact: all pools, or all lines, or all results. That is the largest
- * unit that is still atomic, and it is what keeps "PUBLISHED implies evidence present" true. It is also
- * the reason the service buffers evidence before writing it: a million-row result set inside a single
- * transaction is a database problem, and streaming that boundary is M4's job, not this class's.
+ * <p>The streaming writer commits evidence in batches. Its final transaction publishes the status and
+ * the count of stored results with the last batch. The service reads earlier batches only after
+ * publication. A bulk import can change the stored evidence and invalidates the count in its transaction.
  *
  * <p>The data source's lifecycle belongs to the host: this class never closes it. In production that is
  * a pool (HikariCP in a Spring Boot application); in a test it is a single connection factory.
@@ -75,12 +74,16 @@ public final class JdbcRunRepository implements RunRepository {
               FROM allocation_run
             """;
 
-    private static final String UPDATE_RUN = """
+    private static final String UPDATE_RUN_TEMPLATE = """
             UPDATE allocation_run
                SET status = ?, input_amount = ?, output_amount = ?, pool_count = ?, row_count = ?,
-                   failure_code = ?, failure_message = ?, finished_at = ?
+                   failure_code = ?, failure_message = ?, finished_at = ?%s
              WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
             """;
+
+    private static final String UPDATE_RUN = UPDATE_RUN_TEMPLATE.formatted("");
+    private static final String PUBLISH_RUN = UPDATE_RUN_TEMPLATE.formatted(",\n"
+            + "       result_count = (SELECT COUNT(*) FROM allocation_result WHERE run_id = allocation_run.run_id)");
 
     private static final String INSERT_POOL = """
             INSERT INTO allocation_pool (run_id, seq, stage_id, pool_key, input_amount, output_amount, target_count)
@@ -139,6 +142,13 @@ public final class JdbcRunRepository implements RunRepository {
              WHERE run_id = ?
              ORDER BY seq
              LIMIT ? OFFSET ?
+            """;
+
+    private static final String SELECT_RESULT_COUNT = """
+            SELECT COALESCE(
+                (SELECT result_count FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED'),
+                (SELECT COUNT(*) FROM allocation_result WHERE run_id = ?)
+            )
             """;
 
     /** Appended to a run lookup when there is a tenant in context. */
@@ -372,7 +382,7 @@ public final class JdbcRunRepository implements RunRepository {
             try {
                 writeBatch();
                 if (published != null) {
-                    updateRun(connection, published);
+                    updateRun(connection, published, PUBLISH_RUN);
                 }
                 connection.commit();
                 committed = true;
@@ -583,15 +593,15 @@ public final class JdbcRunRepository implements RunRepository {
     @Override
     public void update(RunRecord run) {
         inTransaction("update a run", connection -> {
-            updateRun(connection, run);
+            updateRun(connection, run, UPDATE_RUN);
             if (run.isAbandoned()) {
                 deleteUnpublishedEvidence(connection, run.runId());
             }
         });
     }
 
-    private static void updateRun(Connection connection, RunRecord run) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(UPDATE_RUN)) {
+    private static void updateRun(Connection connection, RunRecord run, String sql) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, run.status().name());
             statement.setLong(2, run.inputAmount());
             statement.setLong(3, run.outputAmount());
@@ -707,6 +717,12 @@ public final class JdbcRunRepository implements RunRepository {
                 if (pending > 0) {
                     statement.executeBatch();
                 }
+            }
+            // Bulk import can append to a published run whose original sequence numbers have gaps.
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE allocation_run SET result_count = NULL WHERE run_id = ? AND result_count IS NOT NULL")) {
+                statement.setString(1, runId);
+                statement.executeUpdate();
             }
         });
     }
@@ -872,9 +888,9 @@ public final class JdbcRunRepository implements RunRepository {
     @Override
     public int resultCount(String runId) {
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT COUNT(*) FROM allocation_result WHERE run_id = ?")) {
+             PreparedStatement statement = connection.prepareStatement(SELECT_RESULT_COUNT)) {
             statement.setString(1, runId);
+            statement.setString(2, runId);
             try (ResultSet rs = statement.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
             }

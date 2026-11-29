@@ -75,8 +75,8 @@ class JdbcMySqlTest {
     // ---------------------------------------------------------------- schema
 
     @Test
-    void pagesAndReconcilesSparseResultSequences(@TempDir Path folder) throws IOException {
-        JdbcServiceTest.assertSparseResultPages(folder, repository);
+    void pagesAndReconcilesSparseResultSequences(@TempDir Path folder) throws IOException, SQLException {
+        JdbcServiceTest.assertSparseResultPages(folder, repository, dataSource);
     }
 
     @Test

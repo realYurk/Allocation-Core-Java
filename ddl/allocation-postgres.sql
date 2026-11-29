@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS allocation_run (
   output_amount   BIGINT       NOT NULL DEFAULT 0,
   pool_count      INTEGER      NOT NULL DEFAULT 0,
   row_count       BIGINT       NOT NULL DEFAULT 0,
+  result_count    BIGINT,
   engine_version  VARCHAR(32)  NOT NULL,
   failure_code    VARCHAR(16),
   failure_message VARCHAR(512),

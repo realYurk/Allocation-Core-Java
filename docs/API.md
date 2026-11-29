@@ -276,6 +276,8 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 分页按实际结果行定位，超出末页返回空列表。账本按本页涉及的目标查询，尾差排名直接来自结算时保存的值。
 未 `PUBLISHED` 的 run 返回 `ALLOC_006`。
 
+JDBC 发布时存储实际保存的行数，新运行的分页 `total` 直接使用该值。关闭明细保留时，`total` 为零，运行进度仍反映计算行数。旧运行和批量导入记录按证据行计数。
+
 ### 2.5 `POST /allocation/runs/{runId}/reconcile`
 
 ```json
@@ -381,6 +383,8 @@ MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3
 该迁移重建相关索引，使租户与幂等键区分大小写、重音和尾随空格。升级前备份，按表大小安排迁移窗口。
 
 现有 PostgreSQL 库另需执行 [长坐标索引迁移](../ddl/migrations/003-postgres-long-coordinates.sql)。
+
+现有 JDBC 库需应用 [结果行数迁移](../ddl/migrations/004-jdbc-result-count.sql)。迁移新增可空列，历史运行无需回填。使用当前 DDL 建立的新库已包含此列。
 它在同一事务内创建新索引并移除旧索引，保留所有明细。用包含分摊表的 schema 作为搜索路径，按账本大小安排写入维护窗口。
 
 四张表为 `allocation_run`、`allocation_pool`、`allocation_line` 和 `allocation_result`。
