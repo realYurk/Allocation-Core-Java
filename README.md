@@ -44,7 +44,7 @@ java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allo
 | Spring Boot 应用 | 添加 `io.allocation:allocation-spring:1.0.0-SNAPSHOT`，注入 `AllocationTemplate`，通过配置目录或 `RuleResolver` 提供规则。 |
 | 从旧系统迁移 | 用相同业务坐标跑一批数据，调用 `reconcile` 对比旧系统金额，调用 `explain` 追溯差异的来源与尾差。 |
 
-Starter 默认提供 Java API。需要 HTTP 时显式启用 REST、接入授权，并注册可用的数据集。 [REST 接入契约](docs/API.md#2-rest-契约)
+Starter 默认提供 Java API。需要 HTTP 时显式启用 REST、接入授权，并注册可用的数据集。可导入接口文件开始联调。 [REST 接入契约](docs/API.md#2-rest-契约) · [OpenAPI 接口文件](docs/openapi.yaml)
 
 在本机接入其他 Maven 工程前，执行 `mvn -pl allocation-spring -am install -DskipTests` 安装上述 SNAPSHOT。
 按业务 JSON 配置维度、分组、层级与筛选、目标、驱动权重和阶段路由。

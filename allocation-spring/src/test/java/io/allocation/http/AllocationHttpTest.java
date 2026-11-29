@@ -18,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -111,9 +112,12 @@ class AllocationHttpTest {
 
         @Bean
         AllocationDatasetResolver allocationDatasets() {
-            return (kind, id) -> kind == AllocationDatasetResolver.Kind.SOURCE
-                    && id.equals("batch") && !"globex".equals(TENANT.get())
-                    ? Optional.of(HOME) : Optional.empty();
+            return (kind, id) -> switch (kind) {
+                case SOURCE -> "batch".equals(id) && !"globex".equals(TENANT.get())
+                        ? Optional.of(HOME) : Optional.empty();
+                case REFERENCE -> "expected".equals(id)
+                        ? Optional.of(HOME.resolve("reference.csv")) : Optional.empty();
+            };
         }
     }
 
@@ -158,6 +162,8 @@ class AllocationHttpTest {
                     StandardCharsets.UTF_8);
             Files.writeString(home.resolve("drivers.csv"), "plant,account,weight\nP1,A1,1\nP1,A2,1\n",
                     StandardCharsets.UTF_8);
+            Files.writeString(home.resolve("reference.csv"), "plant,account,amount\nP1,A1,50.00\nP1,A2,50.00\n",
+                    StandardCharsets.UTF_8);
             return home;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -200,6 +206,21 @@ class AllocationHttpTest {
         Map<String, Object> resultData = (Map<String, Object>) result.getBody().get("data");
         assertEquals(2, resultData.get("total"));
         assertEquals("PUBLISHED", resultData.get("status"));
+
+        var explanation = get("/allocation/runs/{id}/explain?plant=P1&account=A2", JsonNode.class, runId);
+        assertEquals(HttpStatus.OK, explanation.getStatusCode());
+        var explainData = explanation.getBody().path("data");
+        assertEquals("P1", explainData.at("/coord/plant").asString());
+        assertEquals("A2", explainData.at("/coord/account").asString());
+        assertEquals("50.00", explainData.at("/steps/0/allocatedAmount").asString());
+
+        var reconciliation = post("/allocation/runs/{id}/reconcile", Map.of(
+                "reference", Map.of("path", "expected")), JsonNode.class, runId);
+        assertEquals(HttpStatus.OK, reconciliation.getStatusCode());
+        var reconcileData = reconciliation.getBody().path("data");
+        assertEquals("MATCH", reconcileData.path("status").asString());
+        assertEquals("100.00", reconcileData.path("actualTotal").asString());
+        assertEquals("summary.json", Path.of(reconcileData.path("summaryFile").asString()).getFileName().toString());
     }
 
     @Test

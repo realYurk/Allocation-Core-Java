@@ -20,14 +20,14 @@
 
 ### 0.1 当前验收状态
 
-以下记录截至 2026-11-28。各阶段保留原始交付目标，以下状态用于判断已有能力与剩余工作。
+以下记录截至 2026-11-29。各阶段保留原始交付目标，以下状态用于判断已有能力与剩余工作。
 
 | 阶段 | 已实现并验证 | 剩余工作或验收差异 |
 |---|---|---|
 | P0–P4 语义与执行 | 129 组冻结 Go 语料，精确定点与独立整数参考，稳定尾差，单阶段和多阶段，MERGE、PASS、守恒与溢写等价性。 | 保持现有差分门禁，新增业务语义时补充语料。 |
 | P5 审计与持久化 | CLI 五类证据，JDBC 池、账本和结果，规则快照、终态发布、幂等和尾差解释。SQLite、MySQL、PostgreSQL 有真实数据库测试。 | JDBC 逐来源映射和血缘归档、Parquet/压缩归档策略待实现。历史账本缺少完整候选排名时返回未知排名。 |
 | P6 对账 | CLI 和服务均有按坐标、分片流式对账，覆盖容差、重复策略及 `summary.json` 与 `differences.csv` 同时发布。 | 百万坐标耗时目标尚未成为固定环境的验收门禁。 |
-| P7 接入 | Java 21、Spring Boot 4.2 Starter、真实 HTTP 测试、显式 REST 授权及数据集注册。独立 Maven 宿主已跑通 SKU 分摊。 | 真实若依项目的接入验收和机器可读 OpenAPI 待完成。 |
+| P7 接入 | Java 21、Spring Boot 4.2 Starter、真实 HTTP 测试、显式 REST 授权、数据集注册及七个端点的 OpenAPI 契约。独立 Maven 宿主已跑通 SKU 分摊。 | 真实若依项目的接入验收待完成。 |
 | P8 性能 | 已复验百万结果及千万金额输入，JMH 基线和按需基准任务可用。 | 吞吐受负载形状、数据库与硬件影响。固定环境的自动性能门禁、真实长时并发和远程数据库容量待验证。 |
 | P9 流式与恢复 | 流式金额读取、列式驱动、阶段溢写、分片对账。单实例启动可逐批关闭中断运行并清理 JDBC 暂存证据。 | 驱动全表仍常驻堆，跨阶段坐标合并仍用内存映射。外存合并、执行检查点和断点续算尚未实现。 |
 
@@ -53,7 +53,7 @@ allocation-java/
 │       │                 RunRepository（+ InMemory / Jdbc 两实现）, RunResult, Explain
 │       └── ddl/          mysql8 / postgres / sqlite（resource，由 SchemaTest 实际执行）
 ├── allocation-conformance/          测试专用：golden 语料 runner + 属性测试（129 个用例）
-├── allocation-spring/               Spring Boot 3.2 starter + REST（依赖方向只指向 kernel）
+├── allocation-spring/               Spring Boot 4.2 starter + REST（依赖方向只指向 kernel）
 │   ├── AllocationProperties / AllocationAutoConfiguration / AllocationWebConfiguration
 │   ├── AllocationAuthorizer / AuthorizingAllocationTemplate   （边界鉴权，见 D-023）
 │   └── web/              AllocationController, ApiResponse, Api, ApiMapper, AllocationExceptionHandler
@@ -222,7 +222,7 @@ MyBatis 适配器属于宿主自由（`RunRepository` 是接口）。`allocation
 
 ### P7 Spring 集成（starter + rest）
 
-> **状态**：服务层 + starter + REST 已全部落地（`allocation-spring`，24 个测试，其中 19 个跑真实引擎）。
+> **状态**：服务层、Starter 与七个 REST 端点均已落地，`allocation-spring` 包含真实引擎和 HTTP 接入测试。
 > 已完成：`AllocationProperties`（5 个配置项，全部有默认值）、`@AutoConfiguration` 装配（引擎与 Web 分层，
 > 全部 `@ConditionalOnMissingBean`）、七个端点（preview / runs / status / result / explain / reconcile / cancel）、
 > 错误码 → HTTP 一张表（`AllocationExceptionHandler`，`stageId`/`allocationId`/`poolKey` 随响应返回）、
@@ -237,8 +237,8 @@ MyBatis 适配器属于宿主自由（`RunRepository` 是接口）。`allocation
 > 租户在提交线程上读一次，worker 不需要它，见 D-031）。`DataScopeProvider` **不做**：数据权限约束的是
 > "谁能看到哪些成本中心"，那是输入数据，引擎不知道某一行属于哪个部门——要过滤就写在宿主的
 > `AllocationInput` 里（§1.2）。
-> **未做（有意）**：`@EnableAllocation`（自动配置已足够，多一个注解只会多一种启用方式）、OpenAPI 文档生成
-> （契约文档是 `docs/API.md`，机器可读版本等契约稳定后一次性生成）、
+> **接口契约**：`docs/API.md` 解释接入方式，`docs/openapi.yaml` 提供七个端点的机器可读契约，随 Maven 回归核对。
+> **未做（有意）**：`@EnableAllocation`（自动配置已足够，多一个注解只会多一种启用方式）、
 > 池级指标与残余分布指标（理由见 D-027，池级进度走 `status()`，残余走账本与 `explain`）、
 > `examples/ruoyi-smoke.sh`（`allocation-example` 覆盖了它的功能面，脚本形式留待真实若依工程联调时再写）。
 

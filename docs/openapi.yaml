@@ -1,0 +1,550 @@
+openapi: 3.1.1
+info:
+  title: Allocation Core REST API
+  version: 1.0.0-SNAPSHOT
+  description: >-
+    Enable the REST API in the host application. Use the host's authentication and authorization
+    and register CSV datasets before using their IDs. Monetary amounts are decimal strings.
+  contact:
+    url: https://github.com/realYurk/Allocation-Core-Java
+servers:
+  - url: /
+    description: Replace with the host's base URL, including its context path if present.
+tags:
+  - name: Allocation
+    description: Preview, run, inspect and reconcile allocations.
+paths:
+  /allocation/preview:
+    post:
+      tags: [Allocation]
+      operationId: preview
+      summary: Preview allocation synchronously
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreviewRequest' }
+            example:
+              ruleCode: sku-overhead
+              rows:
+                - coord: { company: ACME, period: '2026-01', sku: Unassigned }
+                  amount: '100.00'
+              explain: true
+      responses:
+        '200':
+          description: Allocation preview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PreviewEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/CapacityExceeded' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /allocation/runs:
+    post:
+      tags: [Allocation]
+      operationId: submit
+      summary: Submit an asynchronous allocation run
+      description: >-
+        The same idempotency key, rule, input and result options return the existing run within
+        the same tenant. A changed rule, input or result policy causes a conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SubmitRequest' }
+            examples:
+              csv:
+                value:
+                  ruleCode: sku-overhead
+                  source: { type: csv, path: sku-costs }
+                  idempotencyKey: acme-2026-01-overhead
+              memory:
+                value:
+                  ruleCode: sku-overhead
+                  source:
+                    type: memory
+                    rows:
+                      - coord: { company: ACME, period: '2026-01', sku: Unassigned }
+                        amount: '100.00'
+      responses:
+        '202':
+          description: New submission or idempotent replay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubmitEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/CapacityExceeded' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceClosed' }
+  /allocation/runs/{runId}:
+    get:
+      tags: [Allocation]
+      operationId: status
+      summary: Read run status and progress
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Run status, including asynchronous failure codes when available
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StatusEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /allocation/runs/{runId}/result:
+    get:
+      tags: [Allocation]
+      operationId: result
+      summary: Page through published results
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: page
+          in: query
+          description: One-based page number. A page past the end has no lines.
+          schema: { type: integer, format: int32, minimum: 1, default: 1 }
+        - name: size
+          in: query
+          description: Number of result rows per page.
+          schema: { type: integer, format: int32, minimum: 1, maximum: 5000, default: 500 }
+      responses:
+        '200':
+          description: Result page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResultEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/CapacityExceeded' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /allocation/runs/{runId}/reconcile:
+    post:
+      tags: [Allocation]
+      operationId: reconcile
+      summary: Compare published results with an independent CSV
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReconcileRequest' }
+            example:
+              reference: { type: csv, path: sku-reference }
+              tolerance: '0.00'
+              duplicatePolicy: AGGREGATE
+      responses:
+        '200':
+          description: Comparison completed. Check data.status for MATCH or DIFFERENCES.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconcileEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /allocation/runs/{runId}/explain:
+    get:
+      tags: [Allocation]
+      operationId: explain
+      summary: Explain allocation for one published coordinate
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: coord
+          in: query
+          required: true
+          style: form
+          explode: true
+          description: >-
+            Send a separate query parameter for every rule dimension, for example
+            `?company=ACME&period=2026-01&sku=SKU-A`. `page` and `size` are ignored.
+          schema:
+            $ref: '#/components/schemas/Coordinate'
+            minProperties: 1
+      responses:
+        '200':
+          description: Decision chain for the coordinate
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExplainEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /allocation/runs/{runId}/cancel:
+    post:
+      tags: [Allocation]
+      operationId: cancel
+      summary: Request cancellation of a run
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Cancellation decision. If accepted, poll status for the final state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CancelEnvelope' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/RunNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+components:
+  parameters:
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    BadRequest:
+      description: Invalid request, rule or monetary amount (ALLOC_001 or ALLOC_002).
+      content: &errorContent
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Action denied or CSV dataset unavailable to this caller (ALLOC_010).
+      content: *errorContent
+    RunNotFound:
+      description: Run absent or owned by a different tenant (ALLOC_014).
+      content: *errorContent
+    Conflict:
+      description: 'Run state or idempotency conflict. See the body for the specific error code.'
+      content: *errorContent
+    CapacityExceeded:
+      description: Configured request or service capacity exceeded (ALLOC_007).
+      content: *errorContent
+    Unprocessable:
+      description: 'Conservation failed, no eligible driver, or the supplied idempotency key is unverifiable.'
+      content: *errorContent
+    InternalError:
+      description: Internal error or rule digest mismatch (ALLOC_009 or ALLOC_015).
+      content: *errorContent
+    ServiceClosed:
+      description: The service cannot accept new runs (ALLOC_017).
+      content: *errorContent
+  schemas:
+    Money:
+      type: string
+      description: Decimal text in the currency unit. Input precision is checked against the rule.
+      examples: ['112.51', '-0.10']
+    Coordinate:
+      type: object
+      description: Dimension names and their member values, defined by the rule.
+      additionalProperties: { type: string }
+    DatasetId:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
+      description: A dataset ID registered by the host and available to the caller.
+    RunStatus:
+      type: string
+      enum: [PENDING, RUNNING, PUBLISHED, FAILED, CANCELLED]
+    ErrorCode:
+      type: string
+      enum: [ALLOC_001, ALLOC_002, ALLOC_003, ALLOC_004, ALLOC_005, ALLOC_006, ALLOC_007, ALLOC_008,
+             ALLOC_009, ALLOC_010, ALLOC_011, ALLOC_012, ALLOC_013, ALLOC_014, ALLOC_015, ALLOC_016, ALLOC_017]
+    RowRequest:
+      type: object
+      required: [coord, amount]
+      properties:
+        coord: { $ref: '#/components/schemas/Coordinate' }
+        amount: { $ref: '#/components/schemas/Money' }
+    PreviewRequest:
+      type: object
+      required: [ruleCode]
+      properties:
+        ruleCode: { type: string, minLength: 1 }
+        rows:
+          type: [array, 'null']
+          description: The host sets the preview limit. When omitted or null, the input is empty.
+          items: { $ref: '#/components/schemas/RowRequest' }
+        explain: { type: [boolean, 'null'], default: false }
+    TraceResponse:
+      type: object
+      required: [poolAmount, weight, denominator, remainderRank, gotResidual]
+      properties:
+        poolAmount: { $ref: '#/components/schemas/Money' }
+        weight: { type: integer, format: int64 }
+        denominator: { type: integer, format: int64 }
+        remainderRank: { type: integer, format: int32, minimum: -1 }
+        gotResidual: { type: boolean }
+    LineResponse:
+      type: object
+      required: [coord, amount]
+      properties:
+        coord: { $ref: '#/components/schemas/Coordinate' }
+        amount: { $ref: '#/components/schemas/Money' }
+        trace:
+          anyOf:
+            - $ref: '#/components/schemas/TraceResponse'
+            - type: 'null'
+    ConservationResponse:
+      type: object
+      required: [input, output, balanced]
+      properties:
+        input: { $ref: '#/components/schemas/Money' }
+        output: { $ref: '#/components/schemas/Money' }
+        balanced: { type: boolean }
+    WarningResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        stageId: { type: [string, 'null'] }
+        allocationId: { type: [string, 'null'] }
+    PreviewResponse:
+      type: object
+      required: [lines, conservation, warnings]
+      properties:
+        lines: { type: array, items: { $ref: '#/components/schemas/LineResponse' } }
+        conservation: { $ref: '#/components/schemas/ConservationResponse' }
+        warnings: { type: array, items: { $ref: '#/components/schemas/WarningResponse' } }
+    SourceRequest:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          pattern: '^(?:[Cc][Ss][Vv]|[Mm][Ee][Mm][Oo][Rr][Yy])$'
+          description: 'csv or memory, case-insensitive.'
+        path:
+          description: Dataset ID for a CSV source.
+          anyOf:
+            - $ref: '#/components/schemas/DatasetId'
+            - type: 'null'
+        rows:
+          type: [array, 'null']
+          description: Amount rows for an in-memory source. At least one row is required for memory.
+          items: { $ref: '#/components/schemas/RowRequest' }
+      if:
+        properties:
+          type: { pattern: '^[Cc][Ss][Vv]$' }
+      then:
+        required: [path]
+        additionalProperties: true
+        properties:
+          path: { $ref: '#/components/schemas/DatasetId' }
+      else:
+        required: [rows]
+        additionalProperties: true
+        properties:
+          rows: { type: array, minItems: 1 }
+    RunOptionsRequest:
+      type: object
+      properties:
+        workers:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          description: Pool workers. Defaults to the host's configured maximum.
+        retainLines: { type: [boolean, 'null'], default: true }
+        failOnMissingTarget: { type: [boolean, 'null'], default: false }
+        maxRowsInMemory:
+          type: [integer, 'null']
+          format: int64
+          minimum: 1
+          description: In-memory staging rows. Defaults to the host's configured maximum.
+    SubmitRequest:
+      type: object
+      required: [ruleCode, source]
+      properties:
+        ruleCode: { type: string, minLength: 1 }
+        source: { $ref: '#/components/schemas/SourceRequest' }
+        idempotencyKey: { type: [string, 'null'] }
+        options:
+          anyOf:
+            - $ref: '#/components/schemas/RunOptionsRequest'
+            - type: 'null'
+    SubmitResponse:
+      type: object
+      required: [runId, status, idempotentReplay]
+      properties:
+        runId: { type: string }
+        status: { $ref: '#/components/schemas/RunStatus' }
+        idempotentReplay: { type: boolean }
+    ProgressResponse:
+      type: object
+      required: [stageId, pools, totalPools, rows]
+      properties:
+        stageId:
+          type: [string, 'null']
+          description: Current stage for the counters. Null means run-level counters.
+        pools: { type: integer, format: int32 }
+        totalPools: { type: integer, format: int32 }
+        rows: { type: integer, format: int64 }
+    StatusResponse:
+      type: object
+      required: [runId, status, progress, startedAt, elapsedMs]
+      properties:
+        runId: { type: string }
+        status: { $ref: '#/components/schemas/RunStatus' }
+        progress: { $ref: '#/components/schemas/ProgressResponse' }
+        startedAt: { type: string, format: date-time }
+        elapsedMs: { type: integer, format: int64 }
+        failureCode: { $ref: '#/components/schemas/ErrorCode' }
+    ResultResponse:
+      type: object
+      required: [runId, status, page, size, total, lines, conservation]
+      properties:
+        runId: { type: string }
+        status: { const: PUBLISHED, type: string }
+        page: { type: integer, format: int32, minimum: 1 }
+        size: { type: integer, format: int32, minimum: 1, maximum: 5000 }
+        total: { type: integer, format: int32, minimum: 0 }
+        lines: { type: array, items: { $ref: '#/components/schemas/LineResponse' } }
+        conservation: { $ref: '#/components/schemas/ConservationResponse' }
+    StepResponse:
+      type: object
+      required: [stageId, ruleId, poolKey, poolAmount, shareAmount, weight, denominator, remainderRank,
+                 gotResidual, allocatedAmount]
+      properties:
+        stageId: { type: string }
+        ruleId: { type: string }
+        poolKey: { type: string }
+        poolAmount: { $ref: '#/components/schemas/Money' }
+        shareAmount: { $ref: '#/components/schemas/Money' }
+        weight: { type: integer, format: int64 }
+        denominator: { type: integer, format: int64 }
+        remainderRank:
+          type: integer
+          format: int32
+          minimum: -1
+          description: Historical ledger entries without stored ranks report -1.
+        gotResidual: { type: boolean }
+        allocatedAmount: { $ref: '#/components/schemas/Money' }
+    ExplainResponse:
+      type: object
+      required: [runId, coord, ruleSha256, steps]
+      properties:
+        runId: { type: string }
+        coord: { $ref: '#/components/schemas/Coordinate' }
+        ruleSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        steps: { type: array, items: { $ref: '#/components/schemas/StepResponse' } }
+    ReferenceRequest:
+      type: object
+      required: [path]
+      properties:
+        type:
+          type: [string, 'null']
+          default: csv
+          description: Omitted, null or blank defaults to csv. The value csv is case-insensitive.
+        path: { $ref: '#/components/schemas/DatasetId' }
+    ReconcileRequest:
+      type: object
+      required: [reference]
+      properties:
+        reference: { $ref: '#/components/schemas/ReferenceRequest' }
+        tolerance:
+          type: [string, 'null']
+          default: '0'
+          description: Nonnegative decimal string in the currency unit, checked against rule precision.
+        duplicatePolicy:
+          type: [string, 'null']
+          default: AGGREGATE
+          description: 'AGGREGATE, REJECT, REJECT_ACTUAL or REJECT_REFERENCE (case-insensitive).'
+    DifferenceResponse:
+      type: object
+      required: [kind, account, coordinate, referenceAmount, actualAmount, difference]
+      properties:
+        kind: { type: string, enum: [DIFFERENT, MISSING, EXTRA] }
+        account: { type: string }
+        coordinate: { type: string }
+        referenceAmount: { $ref: '#/components/schemas/Money' }
+        actualAmount: { $ref: '#/components/schemas/Money' }
+        difference: { $ref: '#/components/schemas/Money' }
+    ReconcileResponse:
+      type: object
+      required: [status, matched, amountDiffered, missing, extra, actualTotal, referenceTotal,
+                 referenceSha256, top, differenceFile]
+      properties:
+        status: { type: string, enum: [MATCH, DIFFERENCES] }
+        matched: { type: integer, format: int64 }
+        amountDiffered: { type: integer, format: int64 }
+        missing: { type: integer, format: int64 }
+        extra: { type: integer, format: int64 }
+        actualTotal: { $ref: '#/components/schemas/Money' }
+        referenceTotal: { $ref: '#/components/schemas/Money' }
+        referenceSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        top: { type: array, items: { $ref: '#/components/schemas/DifferenceResponse' } }
+        differenceFile: { type: string, description: Server-side path of the differences CSV. }
+        summaryFile: { type: string, description: Server-side path of the JSON report when available. }
+    CancelResponse:
+      type: object
+      required: [runId, accepted, status]
+      properties:
+        runId: { type: string }
+        accepted: { type: boolean }
+        status:
+          $ref: '#/components/schemas/RunStatus'
+          description: State observed before cancellation was requested.
+    Envelope:
+      type: object
+      required: [code, msg, traceId]
+      properties:
+        code: { type: integer, format: int32, description: Mirrors the HTTP status. }
+        msg: { type: string }
+        traceId: { type: string }
+    SuccessEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            errorCode: { type: 'null' }
+    ErrorEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [errorCode]
+          properties:
+            errorCode: { $ref: '#/components/schemas/ErrorCode' }
+            data:
+              type: [object, 'null']
+              description: Error context, when available.
+              properties:
+                stageId: { type: string }
+                allocationId: { type: string }
+                poolKey: { type: string }
+    PreviewEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/PreviewResponse' }
+    SubmitEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/SubmitResponse' }
+    StatusEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/StatusResponse' }
+    ResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/ResultResponse' }
+    ExplainEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/ExplainResponse' }
+    ReconcileEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/ReconcileResponse' }
+    CancelEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - properties:
+            data: { $ref: '#/components/schemas/CancelResponse' }

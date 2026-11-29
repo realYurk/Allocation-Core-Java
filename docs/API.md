@@ -187,13 +187,15 @@ class AllocationIntegration {
 
 ## 2. REST 契约
 
+可将 [OpenAPI 3.1 契约](openapi.yaml) 导入 API 工具或生成客户端。契约随仓库交付，由测试核对 Spring 路由、参数和 DTO。部署地址与登录方式由宿主指定。
+
 Starter 在默认配置下只提供 Java API。启用 `allocation.web.enabled=true` 后，宿主需注册一个
 `AllocationAuthorizer`，从自己的登录体系检查请求。仅在受信本地环境可显式设置
 `allocation.web.allow-unauthenticated=true`。示例服务使用该开关并绑定本机回环地址。
 
 HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 ID 为 1 至 128 个 ASCII 字母、数字、下划线或连字符，并以字母或数字开头。提交匹配 `allocation.web.csv-sources`，对账匹配 `allocation.web.csv-references`。宿主维护映射中的路径、规则和文件内容。ID 格式错误返回 `ALLOC_001`，未注册或不可访问返回 `ALLOC_010`。应用使用 `TenantProvider` 时，声明一个 `AllocationDatasetResolver` Bean 按当前调用方查找数据集并校验归属。该 Bean 也可用于对接数据目录。
 
-统一前缀 `/allocation`，统一响应包 `{ code, msg, data, traceId }`（与若依 `AjaxResult` 对齐）。
+统一前缀 `/allocation`，统一响应包 `{ code, msg, data, traceId, errorCode }`（与若依 `AjaxResult` 对齐）。成功时 `errorCode` 为空，失败时提供稳定业务码。
 认证交给宿主；本组件只要求 `AllocationAuthorizer` 被实现。
 
 ### 2.1 `POST /allocation/preview`
@@ -300,6 +302,8 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 的 run 在服务里也能对，不需要先把结果集读成一个 List。
 
 ### 2.6 `GET /allocation/runs/{runId}/explain?period=...&plant=...&sku=...`
+
+按规则维度名展开坐标，例如 `?company=ACME&period=2026-01&sku=SKU-A`。OpenAPI 使用 `style: form` 和 `explode: true` 描述此格式。如果生成的客户端将字典序列化为单个 `coord` 参数，请为该调用配置查询参数序列化，或直接发送展开后的 GET 请求。
 
 返回该坐标的完整决策链：来源池 → 权重 → 分母 → 余数排名 → 是否获得残余 → 生效规则 SHA-256。
 历史账本没有保存排名时，`remainderRank` 返回 `-1`，`gotResidual` 仍按实际金额与截断商计算。
