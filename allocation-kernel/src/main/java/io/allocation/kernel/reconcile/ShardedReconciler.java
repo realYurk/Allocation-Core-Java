@@ -7,6 +7,7 @@ import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.io.CsvWriter;
 import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
+import io.allocation.kernel.money.Decimal;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -202,8 +203,8 @@ public final class ShardedReconciler {
     /**
      * Compares two sources without publishing anything.
      *
-     * <p>Differences still go to a scratch file so that memory does not depend on how many there are; it
-     * is deleted before returning, and {@link Summary#differences()} is {@code null}.
+     * <p>Input shards use scratch files. Only the bounded top differences and counts are retained;
+     * {@link Summary#differences()} is {@code null}.
      */
     public static Summary compare(AmountRows actual, AmountRows reference, Options options)
             throws IOException {
@@ -239,11 +240,11 @@ public final class ShardedReconciler {
             Side actualSide = sides[0];
             Side referenceSide = sides[1];
 
-            Path differences = scratch.resolve(DIFFERENCES_FILE);
-            Comparison comparison = comparePartitions(scratch, options, differences, archive);
+            Path differences = archive ? scratch.resolve(DIFFERENCES_FILE) : null;
+            Comparison comparison = comparePartitions(scratch, options, differences);
 
             if (versionedParent != null) {
-                target = versionedParent.resolve("v3-" + referenceSide.sha256 + "-"
+                target = versionedParent.resolve("v4-" + referenceSide.sha256 + "-"
                         + ReconciliationManifest.optionsDigest(options));
             }
             Path publishedFile = target == null ? null : target.resolve(DIFFERENCES_FILE);
@@ -384,26 +385,27 @@ public final class ShardedReconciler {
         }
     }
 
-    private static Comparison comparePartitions(Path scratch, Options options, Path differencesFile, boolean archive)
+    private static Comparison comparePartitions(Path scratch, Options options, Path differencesFile)
             throws IOException {
         int accountIndex = options.dimensions().indexOf("account");
         BigInteger tolerance = BigInteger.valueOf(options.tolerance());
         Totals totals = new Totals();
         Top top = new Top(options.top());
 
-        // Each partition is internally ordered by coordinate, but which partition a coordinate lands in
-        // depends on the shard count. Writing straight to the report would therefore make the report's
-        // order depend on a performance knob, so the partitions are merged on coordinate before publishing.
         List<Path> partitionDiffs = new ArrayList<>(options.shards());
         for (int part = 0; part < options.shards(); part++) {
-            Path diff = scratch.resolve(diffName(part));
-            partitionDiffs.add(diff);
-            try (CsvWriter writer = new CsvWriter(Files.newOutputStream(diff), false)) {
-                comparePartition(scratch.resolve(partName(part)), options, accountIndex, tolerance, totals,
-                        top, writer);
+            Path input = scratch.resolve(partName(part));
+            if (differencesFile == null) {
+                comparePartition(input, options, accountIndex, tolerance, totals, top, null);
+            } else {
+                Path diff = scratch.resolve(diffName(part));
+                partitionDiffs.add(diff);
+                try (CsvWriter writer = new CsvWriter(Files.newOutputStream(diff), false)) {
+                    comparePartition(input, options, accountIndex, tolerance, totals, top, writer);
+                }
             }
         }
-        String differencesSha256 = mergeInCoordinateOrder(partitionDiffs, differencesFile, archive);
+        String differencesSha256 = differencesFile == null ? null : mergeInCoordinateOrder(partitionDiffs, differencesFile);
 
         return new Comparison(totals.matched, totals.differed, totals.missing, totals.extra,
                 totals.actualDuplicates, totals.referenceDuplicates, totals.accounts(), top.ordered(), differencesSha256);
@@ -451,9 +453,11 @@ public final class ShardedReconciler {
             }
 
             String account = accountOf(coordinate, accountIndex);
-            BigInteger actual = BigInteger.valueOf(accumulator.actual);
-            BigInteger reference = BigInteger.valueOf(accumulator.reference);
-            BigInteger delta = actual.subtract(reference);
+            long actual = accumulator.actual;
+            long reference = accumulator.reference;
+            BigInteger delta = actual == reference ? BigInteger.ZERO
+                    : BigInteger.valueOf(actual).subtract(BigInteger.valueOf(reference));
+            BigInteger magnitude = delta.abs();
 
             String kind;
             if (accumulator.referenceRows == 0) {
@@ -464,7 +468,7 @@ public final class ShardedReconciler {
                 kind = "MISSING";
                 totals.missing++;
                 totals.missing(account);
-            } else if (delta.abs().compareTo(tolerance) > 0) {
+            } else if (magnitude.compareTo(tolerance) > 0) {
                 kind = "DIFFERENT";
                 totals.differed++;
                 totals.differed(account);
@@ -475,11 +479,14 @@ public final class ShardedReconciler {
             }
 
             Difference difference = new Difference(kind, account, render(coordinate, options.dimensions()),
-                    format(reference, options.precision()), format(actual, options.precision()),
+                    Decimal.format(reference, options.precision()), Decimal.format(actual, options.precision()),
                     format(delta, options.precision()));
-            writer.write(kind, difference.account(), difference.coordinate(), difference.referenceAmount(),
-                    difference.actualAmount(), difference.delta());
-            top.offer(difference);
+            if (writer != null) {
+                // Carry the same key used by the shard's TreeMap through the merge.
+                writer.write(coordinate, kind, difference.account(), difference.coordinate(),
+                        difference.referenceAmount(), difference.actualAmount(), difference.delta());
+            }
+            top.offer(coordinate, magnitude, difference);
         }
     }
 
@@ -489,15 +496,15 @@ public final class ShardedReconciler {
      * <p>A k-way merge, not a load: the point of this class is that the difference list can be larger than
      * memory too. Each input is already sorted, so a heap of cursors produces the global order.
      */
-    private static String mergeInCoordinateOrder(List<Path> parts, Path out, boolean archive) throws IOException {
-        record Cursor(StreamingCsvReader reader, String[] fields) {
+    private static String mergeInCoordinateOrder(List<Path> parts, Path out) throws IOException {
+        record Cursor(StreamingCsvReader reader, List<String> row) {
         }
         PriorityQueue<Cursor> heap = new PriorityQueue<>(
-                (a, b) -> Utf8Order.compare(a.fields()[2], b.fields()[2]));
+                (a, b) -> Utf8Order.compare(a.row().getFirst(), b.row().getFirst()));
         List<StreamingCsvReader> readers = new ArrayList<>(parts.size());
-        MessageDigest digest = archive ? Digests.sha256() : null;
+        MessageDigest digest = Digests.sha256();
         try (OutputStream output = Files.newOutputStream(out);
-             CsvWriter writer = new CsvWriter(digest == null ? output : new DigestOutputStream(output, digest), false)) {
+             CsvWriter writer = new CsvWriter(new DigestOutputStream(output, digest), false)) {
             writer.withHeader("kind", "account", "coordinate", "reference_amount", "actual_amount",
                     "difference");
             for (Path part : parts) {
@@ -505,17 +512,18 @@ public final class ShardedReconciler {
                 readers.add(reader);
                 List<String> record = reader.read();
                 if (record != null) {
-                    heap.add(new Cursor(reader, record.toArray(new String[0])));
+                    heap.add(new Cursor(reader, record));
                 }
             }
             while (!heap.isEmpty()) {
                 Cursor cursor = heap.poll();
-                writer.write(cursor.fields());
+                List<String> row = cursor.row();
+                writer.write(row.subList(1, row.size()));
                 List<String> next = cursor.reader().read();
                 if (next == null) {
                     cursor.reader().close();
                 } else {
-                    heap.add(new Cursor(cursor.reader(), next.toArray(new String[0])));
+                    heap.add(new Cursor(cursor.reader(), next));
                 }
             }
         } finally {
@@ -523,7 +531,7 @@ public final class ShardedReconciler {
                 reader.close();
             }
         }
-        return digest == null ? null : HexFormat.of().formatHex(digest.digest());
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /** Running totals plus the per-account breakdown a controller actually asks for. */
@@ -575,43 +583,35 @@ public final class ShardedReconciler {
      * candidates; the worst of them is evicted when a better one arrives.
      */
     private static final class Top {
+        private record RankedDifference(String key, BigInteger magnitude, Difference difference) {
+        }
+
+        private static final Comparator<RankedDifference> BEST_FIRST = Comparator
+                .comparing(RankedDifference::magnitude).reversed()
+                .thenComparing(RankedDifference::key, Utf8Order::compare);
+
         private final int capacity;
-        private final PriorityQueue<Difference> heap;
+        private final PriorityQueue<RankedDifference> heap = new PriorityQueue<>(BEST_FIRST.reversed());
 
         Top(int capacity) {
             this.capacity = capacity;
-            // Smallest magnitude first, so the head is the entry to evict.
-            this.heap = new PriorityQueue<>(Comparator
-                    .comparing((Difference d) -> magnitude(d.delta()))
-                    .thenComparing(Difference::coordinate, Comparator.reverseOrder()));
         }
 
-        void offer(Difference difference) {
+        void offer(String key, BigInteger magnitude, Difference difference) {
             if (capacity == 0) {
                 return;
             }
+            RankedDifference candidate = new RankedDifference(key, magnitude, difference);
             if (heap.size() < capacity) {
-                heap.add(difference);
-                return;
-            }
-            Difference weakest = heap.peek();
-            if (weakest == null) {
-                return;
-            }
-            BigInteger candidate = magnitude(difference.delta());
-            BigInteger current = magnitude(weakest.delta());
-            int order = candidate.compareTo(current);
-            if (order > 0 || (order == 0 && difference.coordinate().compareTo(weakest.coordinate()) < 0)) {
+                heap.add(candidate);
+            } else if (BEST_FIRST.compare(candidate, heap.element()) < 0) {
                 heap.poll();
-                heap.add(difference);
+                heap.add(candidate);
             }
         }
 
         List<Difference> ordered() {
-            List<Difference> out = new ArrayList<>(heap);
-            out.sort(Comparator.comparing((Difference d) -> magnitude(d.delta())).reversed()
-                    .thenComparing(Difference::coordinate));
-            return out;
+            return heap.stream().sorted(BEST_FIRST).map(RankedDifference::difference).toList();
         }
     }
 
@@ -679,12 +679,6 @@ public final class ShardedReconciler {
             sb.append(dimensions.get(i)).append('=').append(coord.memberOrEmpty(i));
         }
         return sb.toString();
-    }
-
-    /** Absolute value of a formatted amount, for ordering. */
-    private static BigInteger magnitude(String formatted) {
-        String digits = formatted.startsWith("-") ? formatted.substring(1) : formatted;
-        return new BigInteger(digits.contains(".") ? digits.replace(".", "") : digits);
     }
 
     /**

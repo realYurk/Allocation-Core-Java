@@ -120,6 +120,36 @@ class ShardedReconcilerTest {
     }
 
     @Test
+    void mergesDifferencesInCanonicalKeyOrderWhenDisplayTextSortsDifferently() throws IOException {
+        var actual = AmountRows.of(rows(row("P", "A", 1L), row("P!", "A", 2L)));
+        var reference = AmountRows.of(rows(row("P!", "A", 1L), row("P", "A", 0L)));
+        String expected = """
+                kind,account,coordinate,reference_amount,actual_amount,difference
+                DIFFERENT,A,plant=P! | account=A,0.01,0.02,0.01
+                DIFFERENT,A,plant=P | account=A,0.00,0.01,0.01
+                """;
+        for (int shards : new int[]{1, 2, 7, 32, 64}) {
+            Path report = directory.resolve("sorted-" + shards);
+            var summary = ShardedReconciler.compare(actual, reference,
+                    ShardedReconciler.Options.of(DIMENSIONS, 2).withShards(shards), report);
+            assertEquals(expected, Files.readString(summary.differences()), "shards=" + shards);
+        }
+    }
+
+    @Test
+    void selectsTheSameTopDifferenceWhenTwoCoordinatesRenderIdentically() throws IOException {
+        var actual = AmountRows.of(rows(row("P", "Q | account=R", 1L), row("P | account=Q", "R", 0L)));
+        var reference = AmountRows.of(rows(row("P", "Q | account=R", 0L), row("P | account=Q", "R", 1L)));
+        for (int shards : new int[]{1, 2, 7, 32, 64}) {
+            var summary = ShardedReconciler.compare(actual, reference,
+                    ShardedReconciler.Options.of(DIMENSIONS, 2).withShards(shards).withTop(1));
+            assertEquals(2, summary.differed());
+            assertEquals("R", summary.top().getFirst().account(), "shards=" + shards);
+            assertEquals("-0.01", summary.top().getFirst().delta(), "shards=" + shards);
+        }
+    }
+
+    @Test
     void reportsAnAmountDifferenceWithItsSign() throws IOException {
         ShardedReconciler.Summary summary = compare(
                 rows(row("P1", "A1", 49_99L), row("P1", "A2", 100_00L)),
@@ -162,6 +192,23 @@ class ShardedReconcilerTest {
         assertEquals(1, within.matched());
         assertEquals(0, within.differed());
         assertEquals(1, beyond.differed());
+    }
+
+    @Test
+    void comparesDifferencesExactlyBeyondTheLongRange() throws IOException {
+        var actual = AmountRows.of(rows(row("P1", "A1", Long.MIN_VALUE), row("P2", "A2", Long.MIN_VALUE)));
+        var reference = AmountRows.of(rows(row("P1", "A1", -1L), row("P2", "A2", Long.MAX_VALUE)));
+
+        var summary = ShardedReconciler.compare(actual, reference,
+                ShardedReconciler.Options.of(DIMENSIONS, 2).withTolerance(Long.MAX_VALUE));
+
+        assertEquals(1, summary.matched());
+        assertEquals(1, summary.differed());
+        var difference = summary.top().getFirst();
+        assertEquals("92233720368547758.07", difference.referenceAmount());
+        assertEquals("-92233720368547758.08", difference.actualAmount());
+        assertEquals("-184467440737095516.15", difference.delta());
+        assertEquals("-184467440737095516.16", summary.actualTotal());
     }
 
     @Test
@@ -279,6 +326,14 @@ class ShardedReconcilerTest {
         Path run = directory.resolve("run");
         var actual = AmountRows.of(rows(row("P1", "A1", 49_99L)));
         var options = ShardedReconciler.Options.of(DIMENSIONS, 2);
+        Path previous = run.resolve("v3-" + Digests.sha256Hex(reference) + "-"
+                + ReconciliationManifest.optionsDigest(options));
+        Files.createDirectories(previous);
+        Path previousCsv = previous.resolve("differences.csv");
+        Path previousManifest = previous.resolve("summary.json");
+        Files.writeString(previousCsv, "previous CSV");
+        Files.writeString(previousManifest, "previous manifest");
+
         var complete = ShardedReconciler.compareVersioned(actual, new CsvAmountRows(reference, DIMENSIONS, 2),
                 options, run);
         var compact = ShardedReconciler.compareVersioned(actual, new CsvAmountRows(reference, DIMENSIONS, 2),
@@ -287,6 +342,8 @@ class ShardedReconcilerTest {
         assertEquals(-1, Files.mismatch(complete.differences(), compact.differences()));
         assertEquals(1, complete.top().size());
         assertTrue(compact.top().isEmpty());
+        assertEquals("previous CSV", Files.readString(previousCsv));
+        assertEquals("previous manifest", Files.readString(previousManifest));
 
         Files.writeString(complete.differences(), "corrupted report");
         assertThrows(IOException.class, () -> ShardedReconciler.compareVersioned(actual,
@@ -297,7 +354,7 @@ class ShardedReconcilerTest {
                 new CsvAmountRows(reference, DIMENSIONS, 2), options.withTop(0), run));
         assertEquals("{}", Files.readString(compact.summaryFile()));
         try (var entries = Files.list(run)) {
-            assertEquals(2, entries.count(), "failed replays must clean their staging directories");
+            assertEquals(3, entries.count(), "failed replays must clean their staging directories");
         }
     }
 

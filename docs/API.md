@@ -288,12 +288,14 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 
 ```json
 { "status":"DIFFERENCES", "matched": 999987, "amountDiffered": 8, "missing": 3, "extra": 2,
-  "differenceFile": "/var/allocation/reconcile/01J9/v3-<referenceSha256>-<optionsSha256>/differences.csv",
-  "summaryFile": "/var/allocation/reconcile/01J9/v3-<referenceSha256>-<optionsSha256>/summary.json" }
+  "differenceFile": "/var/allocation/reconcile/01J9/v4-<referenceSha256>-<optionsSha256>/differences.csv",
+  "summaryFile": "/var/allocation/reconcile/01J9/v4-<referenceSha256>-<optionsSha256>/summary.json" }
 ```
 
 报告由运行 ID、完整参考 SHA-256 和全部对账选项的 SHA-256 确定。参考文件或选项改变时生成独立报告。
-同一口径重复对账仍执行核对，已有摘要及差异文件验证通过后返回原目录。新目录使用 `v3` 前缀，旧报告仍可通过原路径读取。
+同一口径重复对账仍执行核对，已有摘要及差异文件验证通过后返回原目录。新目录使用 `v4` 前缀，旧报告仍可通过原路径读取。
+
+差异 CSV 按完整坐标的规范键排序。摘要的最大差异按绝对金额降序，同金额时依规范键排序。相同数据切换分片数时，差异 CSV 的行序和摘要条目保持一致。
 
 `summary.json` 和 `differences.csv` 一同发布。摘要 schema 为 `allocation-reconcile/1.0`，包含维度顺序、精度、容差、重复策略、分片数、摘要条数上限、两侧输入和差异统计。校验 `differences.sha256` 可确认归档中的 CSV 字节。
 输入的 `source-bytes` 摘要直接针对读取的源文件。JDBC 等非文件输入的 `row-stream-v1` 摘要按读取顺序连接每行的 4 字节坐标字节数、8 字节有符号金额最小单位值和 UTF-8 规范坐标。整数使用大端序。流式 CLI 的对账目录也包含这两个文件。

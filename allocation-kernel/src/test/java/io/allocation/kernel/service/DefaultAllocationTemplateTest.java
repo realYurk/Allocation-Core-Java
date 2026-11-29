@@ -763,7 +763,7 @@ class DefaultAllocationTemplateTest {
         Files.writeString(legacyDifferenceFile, "old report\n");
 
         var outcome = template.reconcile(new ReconcileCommand(submitted.runId(), reference, null, null));
-        assertTrue(outcome.summary().summaryFile().getParent().getFileName().toString().startsWith("v3-"));
+        assertTrue(outcome.summary().summaryFile().getParent().getFileName().toString().startsWith("v4-"));
         assertTrue(Files.isRegularFile(outcome.summary().summaryFile()));
         assertEquals("old report\n", Files.readString(legacyDifferenceFile));
     }
