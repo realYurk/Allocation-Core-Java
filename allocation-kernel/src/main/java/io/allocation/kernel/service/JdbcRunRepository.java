@@ -85,8 +85,9 @@ public final class JdbcRunRepository implements RunRepository {
             """;
 
     private static final String UPDATE_RUN = UPDATE_RUN_TEMPLATE.formatted("");
-    private static final String PUBLISH_RUN = UPDATE_RUN_TEMPLATE.formatted(",\n"
+    private static final String PUBLISH_WITH_RECOUNT = UPDATE_RUN_TEMPLATE.formatted(",\n"
             + "       result_count = (SELECT COUNT(*) FROM allocation_result WHERE run_id = allocation_run.run_id)");
+    private static final String PUBLISH_WITH_COUNT = UPDATE_RUN_TEMPLATE.formatted(", result_count = ?");
 
     private static final String INSERT_POOL = """
             INSERT INTO allocation_pool (run_id, seq, stage_id, pool_key, input_amount, output_amount, target_count)
@@ -254,15 +255,13 @@ public final class JdbcRunRepository implements RunRepository {
         }
     }
 
-    private JdbcEvidenceWriter openJdbcEvidence(String runId, boolean checkUnfinished) {
+    private JdbcEvidenceWriter openJdbcEvidence(String runId, boolean publishing) {
         Connection connection = null;
         try {
             connection = dataSource.getConnection();
-            if (checkUnfinished) {
-                requireUnfinished(connection, runId);
-            }
+            boolean preloaded = publishing && requireUnfinished(connection, runId);
             connection.setAutoCommit(false);
-            return new JdbcEvidenceWriter(runId, connection, checkUnfinished);
+            return new JdbcEvidenceWriter(runId, connection, publishing, preloaded);
         } catch (SQLException e) {
             closeQuietly(connection);
             throw translate("open an evidence writer", e);
@@ -272,21 +271,28 @@ public final class JdbcRunRepository implements RunRepository {
         }
     }
 
-    private static void requireUnfinished(Connection connection, String runId) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM allocation_run WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')")) {
+    /** Checks the run's status and whether its exclusively owned writer starts with existing result rows. */
+    private static boolean requireUnfinished(Connection connection, String runId) throws SQLException {
+        boolean preloaded;
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT EXISTS (SELECT 1 FROM allocation_result WHERE run_id = ?)
+                  FROM allocation_run WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
+                """)) {
             statement.setString(1, runId);
+            statement.setString(2, runId);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()) {
                     throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
                             "run " + runId + " is missing or already finished");
                 }
+                preloaded = row.getBoolean(1);
             }
         }
         // Release the read snapshot before starting evidence writes when the pool defaults to manual commit.
         if (!connection.getAutoCommit()) {
             connection.rollback();
         }
+        return preloaded;
     }
 
     /**
@@ -305,18 +311,24 @@ public final class JdbcRunRepository implements RunRepository {
         private final PreparedStatement lineStatement;
         private final PreparedStatement resultStatement;
         private final boolean publishing;
+        private final boolean preloaded;
         private PreparedStatement anchors;
         private long seq;
         private long resultRows;
-        private boolean resultsPending;
+        private int pendingResults;
         private int pending;
+        private boolean exactResultCount;
+        private AllocationException writeFailure;
         private boolean committed;
         private boolean closed;
 
-        JdbcEvidenceWriter(String runId, Connection connection, boolean publishing) throws SQLException {
+        JdbcEvidenceWriter(String runId, Connection connection, boolean publishing, boolean preloaded)
+                throws SQLException {
             this.runId = runId;
             this.connection = connection;
             this.publishing = publishing;
+            this.preloaded = preloaded;
+            this.exactResultCount = publishing && !preloaded;
             this.poolStatement = connection.prepareStatement(INSERT_POOL);
             this.lineStatement = connection.prepareStatement(INSERT_LINE);
             this.resultStatement = connection.prepareStatement(INSERT_RESULT);
@@ -335,7 +347,7 @@ public final class JdbcRunRepository implements RunRepository {
                 poolStatement.addBatch();
                 count();
             } catch (SQLException e) {
-                throw translate("write pool evidence", e);
+                throw recordWriteFailure("write pool evidence", e);
             }
         }
 
@@ -358,7 +370,7 @@ public final class JdbcRunRepository implements RunRepository {
                 lineStatement.addBatch();
                 count();
             } catch (SQLException e) {
-                throw translate("write ledger evidence", e);
+                throw recordWriteFailure("write ledger evidence", e);
             }
         }
 
@@ -373,7 +385,7 @@ public final class JdbcRunRepository implements RunRepository {
                 resultStatement.setLong(6, line.amount());
                 resultStatement.addBatch();
                 long offset = resultRows++;
-                if (publishing && offset > 0 && offset % RESULT_ANCHOR_INTERVAL == 0) {
+                if (publishing && !preloaded && offset > 0 && offset % RESULT_ANCHOR_INTERVAL == 0) {
                     if (anchors == null) {
                         anchors = connection.prepareStatement(INSERT_RESULT_ANCHOR);
                     }
@@ -382,11 +394,18 @@ public final class JdbcRunRepository implements RunRepository {
                     anchors.setLong(3, seq);
                     anchors.addBatch();
                 }
-                resultsPending = true;
+                pendingResults++;
                 count();
             } catch (SQLException e) {
-                throw translate("write results", e);
+                throw recordWriteFailure("write results", e);
             }
+        }
+
+        private AllocationException recordWriteFailure(String operation, SQLException e) {
+            if (writeFailure == null) {
+                writeFailure = translate(operation, e);
+            }
+            return writeFailure;
         }
 
         private void count() throws SQLException {
@@ -403,14 +422,23 @@ public final class JdbcRunRepository implements RunRepository {
         private void writeBatch() throws SQLException {
             poolStatement.executeBatch();
             lineStatement.executeBatch();
-            resultStatement.executeBatch();
+            int[] inserted = resultStatement.executeBatch();
+            if (exactResultCount) {
+                exactResultCount = inserted.length == pendingResults;
+                for (int rows : inserted) {
+                    if (rows != 1) {
+                        exactResultCount = false;
+                        break;
+                    }
+                }
+            }
             if (anchors != null) {
                 anchors.executeBatch();
             }
-            if (!publishing && resultsPending) {
+            if (!publishing && pendingResults > 0) {
                 invalidateResultIndex(connection, runId);
             }
-            resultsPending = false;
+            pendingResults = 0;
             pending = 0;
         }
 
@@ -424,11 +452,18 @@ public final class JdbcRunRepository implements RunRepository {
                 throw new AllocationException(ErrorCode.INTERNAL,
                         "evidence for " + runId + " was committed twice");
             }
+            if (writeFailure != null) {
+                throw writeFailure;
+            }
             try {
                 writeBatch();
                 if (published != null) {
-                    updateRun(connection, published, PUBLISH_RUN);
-                    discardAnchorsForPreloadedResults(connection, runId, resultRows);
+                    if (exactResultCount) {
+                        updateRun(connection, published, PUBLISH_WITH_COUNT, resultRows);
+                    } else {
+                        updateRun(connection, published, PUBLISH_WITH_RECOUNT, null);
+                        discardUnreliableAnchors(connection, runId, resultRows, preloaded);
+                    }
                 }
                 connection.commit();
                 committed = true;
@@ -505,17 +540,18 @@ public final class JdbcRunRepository implements RunRepository {
         }
     }
 
-    private static void discardAnchorsForPreloadedResults(Connection connection, String runId, long written)
+    private static void discardUnreliableAnchors(Connection connection, String runId, long written, boolean preloaded)
             throws SQLException {
-        // A caller can atomically publish a run that already contains result rows. In that case
-        // positions seen by this writer alone do not describe the full sorted result.
+        // The writer's positions describe the full sorted result only if it started empty and
+        // the stored row count agrees, including when the driver returned SUCCESS_NO_INFO.
         try (PreparedStatement statement = connection.prepareStatement("""
                 DELETE FROM allocation_result_anchor
-                 WHERE run_id = ? AND (SELECT result_count FROM allocation_run WHERE run_id = ?) <> ?
+                 WHERE run_id = ? AND (? = 1 OR (SELECT result_count FROM allocation_run WHERE run_id = ?) <> ?)
                 """)) {
             statement.setString(1, runId);
-            statement.setString(2, runId);
-            statement.setLong(3, written);
+            statement.setInt(2, preloaded ? 1 : 0);
+            statement.setString(3, runId);
+            statement.setLong(4, written);
             statement.executeUpdate();
         }
     }
@@ -654,14 +690,15 @@ public final class JdbcRunRepository implements RunRepository {
     @Override
     public void update(RunRecord run) {
         inTransaction("update a run", connection -> {
-            updateRun(connection, run, UPDATE_RUN);
+            updateRun(connection, run, UPDATE_RUN, null);
             if (run.isAbandoned()) {
                 deleteUnpublishedEvidence(connection, run.runId());
             }
         });
     }
 
-    private static void updateRun(Connection connection, RunRecord run, String sql) throws SQLException {
+    private static void updateRun(Connection connection, RunRecord run, String sql, Long resultCount)
+            throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, run.status().name());
             statement.setLong(2, run.inputAmount());
@@ -675,7 +712,11 @@ public final class JdbcRunRepository implements RunRepository {
             } else {
                 statement.setLong(8, run.finishedAtEpochMs());
             }
-            statement.setString(9, run.runId());
+            int runParameter = 9;
+            if (resultCount != null) {
+                statement.setLong(runParameter++, resultCount);
+            }
+            statement.setString(runParameter, run.runId());
             if (statement.executeUpdate() == 0) {
                 throw new AllocationException(ErrorCode.IDEMPOTENCY_CONFLICT,
                         "run " + run.runId() + " is missing or already finished; " + run.status() + " was not applied");

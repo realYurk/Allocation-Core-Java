@@ -16,9 +16,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -264,28 +266,122 @@ class JdbcRunRepositoryTest {
     }
 
     @Test
-    void lostCommitAcknowledgementKeepsThePublishedLedger() {
+    void lostCommitAcknowledgementKeepsThePublishedCountAndAnchors() throws SQLException {
         var run = state("01KEEP", RunRepository.Status.RUNNING, 1_700_000_000_000L);
         repository.insert(run);
-        var expected = run.published(60, 60, 1, 1, 1_700_000_001_000L);
+        var expected = run.published(2_101, 2_101, 1, 2_101, 1_700_000_001_000L);
+        var commits = new AtomicInteger();
         var acknowledgementLost = new AtomicBoolean();
         DataSource lossyDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
+            if (call.getName().equals("prepareStatement") && args[0] instanceof String sql
+                    && sql.contains("result_count = (SELECT COUNT(*)")) {
+                throw new AssertionError("fresh, verified publication should not recount results");
+            }
             Object response = invoke(connection, call, args);
-            if (call.getName().equals("commit") && acknowledgementLost.compareAndSet(false, true)) {
+            if (call.getName().equals("commit") && commits.incrementAndGet() == 3) {
+                acknowledgementLost.set(true);
                 throw new SQLException("commit reply lost", "08006");
             }
             return response;
         }));
         var lossyRepository = new JdbcRunRepository(lossyDatabase);
         var published = lossyRepository.writeAndPublish(run.runId(), writer -> {
-            writer.result(new RunSink.ResultLine("st1", "row-1", new Coord(new String[]{"P1", "A1"}), 60L));
+            writeUnitResults(writer, 2_101);
             return expected;
         });
 
         assertTrue(acknowledgementLost.get());
         assertEquals(expected, published);
         assertEquals(expected, repository.find(run.runId()).orElseThrow());
-        assertEquals(1, repository.resultCount(run.runId()));
+        assertEquals(2_101, repository.resultCount(run.runId()));
+        assertEquals(List.of(1024L, 2048L), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals("row-2048", repository.resultsAtOffset(run.runId(), 2048, 1).getFirst().rowId());
+    }
+
+    @Test
+    void driverWithoutIndividualBatchCountsRecountsAndKeepsCorrectAnchors() throws SQLException {
+        var run = state("01NOINFO", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var recounted = new AtomicBoolean();
+        DataSource opaqueDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
+            Object response = invoke(connection, call, args);
+            if (call.getName().equals("prepareStatement") && args[0] instanceof String sql) {
+                if (sql.contains("result_count = (SELECT COUNT(*)")) {
+                    recounted.set(true);
+                }
+                if (sql.startsWith("INSERT INTO allocation_result ")) {
+                    return Proxy.newProxyInstance(JdbcRunRepositoryTest.class.getClassLoader(),
+                            new Class<?>[]{PreparedStatement.class}, (statement, method, parameters) -> {
+                                Object result = invoke(response, method, parameters);
+                                if (method.getName().equals("executeBatch")) {
+                                    Arrays.fill((int[]) result, Statement.SUCCESS_NO_INFO);
+                                }
+                                return result;
+                            });
+                }
+            }
+            return response;
+        }));
+
+        new JdbcRunRepository(opaqueDatabase).writeAndPublish(run.runId(), writer -> {
+            writeUnitResults(writer, 1_101);
+            return run.published(1_101, 1_101, 1, 1_101, 1_700_000_001_000L);
+        });
+
+        assertTrue(recounted.get());
+        assertEquals(1_101, repository.resultCount(run.runId()));
+        assertEquals(List.of(1024L), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals("row-1024", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+    }
+
+    @Test
+    void aSkippedInsertRecountsAndDiscardsIncorrectAnchors() throws SQLException {
+        var run = state("01SKIP", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TRIGGER skip_result BEFORE INSERT ON allocation_result
+                    WHEN NEW.row_id = 'row-0' BEGIN SELECT RAISE(IGNORE); END
+                    """);
+        }
+
+        repository.writeAndPublish(run.runId(), writer -> {
+            writeUnitResults(writer, 1_101);
+            return run.published(1_101, 1_101, 1, 1_101, 1_700_000_001_000L);
+        });
+
+        assertEquals(1_100, repository.resultCount(run.runId()));
+        assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals("row-1025", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+    }
+
+    @Test
+    void caughtBatchErrorStillPreventsPublication() throws SQLException {
+        var run = state("01CAUGHT", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TRIGGER reject_result BEFORE INSERT ON allocation_result
+                    WHEN NEW.row_id = 'row-1500' BEGIN SELECT RAISE(ABORT, 'batch rejected'); END
+                    """);
+        }
+        var caught = new java.util.concurrent.atomic.AtomicReference<AllocationException>();
+        var rejected = assertThrows(AllocationException.class, () -> repository.writeAndPublish(run.runId(), writer -> {
+            caught.set(assertThrows(AllocationException.class, () -> writeUnitResults(writer, 2_000)));
+            return run.published(2_000, 2_000, 1, 2_000, 1_700_000_001_000L);
+        }));
+
+        assertEquals(caught.get(), rejected);
+        assertEquals(run, repository.find(run.runId()).orElseThrow());
+        assertEquals(0, repository.resultCount(run.runId()));
+        assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+    }
+
+    private static void writeUnitResults(RunRepository.EvidenceWriter writer, int rows) {
+        var coord = new Coord(new String[]{"P1", "A1"});
+        for (int i = 0; i < rows; i++) {
+            writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1L));
+        }
     }
 
     @Test
