@@ -3,11 +3,13 @@ package io.allocation.kernel;
 
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.exec.AllocationRunner;
+import io.allocation.kernel.exec.EvidenceArchive;
 import io.allocation.kernel.exec.Executor;
 import io.allocation.kernel.exec.RunSummary;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.plan.Plan;
 import io.allocation.kernel.io.StreamingCsvReader;
+import io.allocation.kernel.io.CsvFile;
 import io.allocation.kernel.plan.Planner;
 import io.allocation.kernel.reconcile.ShardedReconciler;
 import io.allocation.kernel.reconcile.Reconciler;
@@ -33,7 +35,8 @@ import java.util.Map;
  * <pre>
  *   validate  &lt;rule.json&gt;                  structural validation only
  *   inspect   &lt;rule.json&gt;                  print a normalised view of the plan
- *   run       &lt;rule.json&gt; &lt;outputDir&gt; [--workers N]
+ *   run       &lt;rule.json&gt; &lt;outputDir&gt; [--workers N] [--gzip-evidence]
+ *   verify-evidence &lt;outputDir&gt;
  *   reconcile --actual &lt;csv&gt; --reference &lt;csv&gt; [options]
  *   version
  * </pre>
@@ -62,7 +65,7 @@ public final class AllocationCli {
     /** Runs one command and returns the process exit status. */
     public static int dispatch(String[] args, PrintStream out, PrintStream err) {
         if (args.length == 0) {
-            err.println("usage: validate|inspect|run|reconcile|version");
+            err.println("usage: validate|inspect|run|verify-evidence|reconcile|version");
             return 2;
         }
         try {
@@ -99,6 +102,14 @@ public final class AllocationCli {
                 case "run" -> {
                     return runCommand(args, out, err);
                 }
+                case "verify-evidence" -> {
+                    if (args.length != 2) {
+                        throw new UsageException("usage: verify-evidence <outputDir>");
+                    }
+                    EvidenceArchive.verify(Path.of(args[1]));
+                    out.println("status=VERIFIED");
+                    return 0;
+                }
                 case "reconcile" -> {
                     return reconcileCommand(args, out, err);
                 }
@@ -121,22 +132,25 @@ public final class AllocationCli {
 
     private static int runCommand(String[] args, PrintStream out, PrintStream err) {
         if (args.length < 3) {
-            err.println("usage: run <rule.json> <outputDir> [--workers N] [--max-rows N]");
+            err.println("usage: run <rule.json> <outputDir> [--workers N] [--max-rows N] [--gzip-evidence]");
             return 2;
         }
         int workers = 1;
         long maxRows = Executor.Options.DEFAULT_MAX_ROWS_IN_MEMORY;
+        boolean gzipEvidence = false;
         for (int i = 3; i < args.length; i++) {
             if ("--workers".equals(args[i]) && i + 1 < args.length) {
                 workers = Integer.parseInt(args[++i]);
             } else if ("--max-rows".equals(args[i]) && i + 1 < args.length) {
                 maxRows = Long.parseLong(args[++i]);
+            } else if ("--gzip-evidence".equals(args[i])) {
+                gzipEvidence = true;
             }
         }
         Path rule = Path.of(args[1]);
         Path output = Path.of(args[2]);
         RunSummary summary = AllocationRunner.run(rule, output,
-                new Executor.Options(workers, false, maxRows));
+                new Executor.Options(workers, false, maxRows), gzipEvidence);
         out.println("status=" + summary.status()
                 + " input=" + summary.inputAmount()
                 + " output=" + summary.outputAmount()
@@ -331,7 +345,8 @@ public final class AllocationCli {
     }
 
     private static List<String> headerDimensions(Path file) {
-        try (StreamingCsvReader reader = new StreamingCsvReader(Files.newInputStream(file))) {
+        try (var source = Files.newInputStream(file);
+             var reader = new StreamingCsvReader(CsvFile.decode(file, source))) {
             List<String> header = reader.read();
             if (header == null) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, file + ": empty file");

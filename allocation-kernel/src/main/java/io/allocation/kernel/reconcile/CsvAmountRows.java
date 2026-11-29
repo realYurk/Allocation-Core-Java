@@ -3,6 +3,7 @@ package io.allocation.kernel.reconcile;
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
+import io.allocation.kernel.io.CsvFile;
 import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.text.Text;
@@ -10,6 +11,7 @@ import io.allocation.kernel.text.Text;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -69,7 +71,7 @@ public final class CsvAmountRows implements AmountRows {
         }
         try (InputStream raw = new DigestInputStream(
                 new BufferedInputStream(Files.newInputStream(path), 256 * 1024), sha256);
-             StreamingCsvReader reader = new StreamingCsvReader(raw)) {
+             StreamingCsvReader reader = new StreamingCsvReader(CsvFile.decode(path, raw))) {
             List<String> header = reader.read();
             if (header == null) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, path + ": empty file");
@@ -103,8 +105,10 @@ public final class CsvAmountRows implements AmountRows {
                 }
                 consumer.accept(new Coord(members).key(), amount);
             }
-            // The digest covers exactly the bytes that were parsed, because a wrapper sits in the stream
-            // the reader consumes.
+            // A decoder can stop before the source's physical EOF. Include any remaining stored bytes.
+            if (CsvFile.isGzip(path)) {
+                raw.transferTo(OutputStream.nullOutputStream());
+            }
             digest = HexFormat.of().formatHex(sha256.digest());
         }
     }

@@ -183,6 +183,14 @@ class AllocationIntegration {
 默认合计最多 100,000 条原始金额行。按目标数量选择小批次试算，完整批次通过异步 `submit` 处理。
 已有 Java `.rows(...)` 和 REST 试算继续使用规则中配置的驱动 CSV。
 
+### 1.4 CLI 审计归档
+
+`run --gzip-evidence` 将五张证据表流式写成 `.csv.gz`，同时保存原始 `rule.json` 和 `run_summary.json`。整份目录随运行成功发布。每张表解压后的字节与普通运行一致，包含原 CSV 的 BOM、列顺序和金额格式。
+
+`verify-evidence <outputDir>` 按 `evidence_manifest.json` 检查这七个文件的存储字节 SHA-256。全部匹配时退出码为 0。缺失、变更或清单格式错误时退出码为 1。清单用于检查文件完整性。
+
+`reconcile` 的实际和参考数据均可使用普通 CSV 或 `.csv.gz`。大文件使用 `--streaming`，无需先解压到磁盘。对账中输入 SHA-256 取源文件的存储字节。
+
 ---
 
 ## 2. REST 契约

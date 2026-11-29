@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -128,6 +129,102 @@ class AllocationCliRunTest {
         Invocation again = run("run", rule.toString(), output.toString());
         assertEquals(1, again.status(), "reusing a directory must fail the command");
         assertTrue(again.err().contains("already exists"), again.err());
+    }
+
+    @Test
+    void gzipEvidenceMatchesAllPlainCsvBytesAndCanBeReconciled() throws IOException {
+        Path rule = writeInputs();
+        Path plain = directory.resolve("plain");
+        Path archive = directory.resolve("archive");
+        Path replay = directory.resolve("replay");
+        assertEquals(0, run("run", rule.toString(), plain.toString()).status());
+        Invocation compressed = run("run", rule.toString(), archive.toString(), "--gzip-evidence");
+        assertEquals(0, compressed.status(), compressed.err());
+        Invocation repeated = run("run", rule.toString(), replay.toString(), "--gzip-evidence",
+                "--workers", "2", "--max-rows", "1");
+        assertEquals(0, repeated.status(), repeated.err());
+
+        for (String artefact : ARTEFACTS) {
+            Path gzip = archive.resolve(artefact + ".gz");
+            assertFalse(Files.exists(archive.resolve(artefact)));
+            try (var decoded = new GZIPInputStream(Files.newInputStream(gzip))) {
+                assertArrayEquals(Files.readAllBytes(plain.resolve(artefact)), decoded.readAllBytes(), artefact);
+            }
+            assertEquals(-1, Files.mismatch(gzip, replay.resolve(gzip.getFileName())));
+        }
+        assertEquals(-1, Files.mismatch(rule, archive.resolve("rule.json")));
+        assertEquals(-1, Files.mismatch(plain.resolve("run_summary.json"), archive.resolve("run_summary.json")));
+        assertEquals(-1, Files.mismatch(archive.resolve("evidence_manifest.json"), replay.resolve("evidence_manifest.json")));
+        Invocation verify = run("verify-evidence", archive.toString());
+        assertEquals(0, verify.status(), verify.err());
+
+        String actual = archive.resolve("results.csv.gz").toString();
+        String reference = plain.resolve("results.csv").toString();
+        for (Invocation reconciled : List.of(run("reconcile", "--actual", actual, "--reference", reference),
+                run("reconcile", "--actual", reference, "--reference", actual, "--streaming",
+                        "--out", directory.resolve("comparison").toString()))) {
+            assertEquals(0, reconciled.status(), reconciled.err());
+            assertTrue(reconciled.out().contains("status=MATCH"), reconciled.out());
+            assertTrue(reconciled.out().contains(Digests.sha256Hex(Path.of(actual))), reconciled.out());
+        }
+    }
+
+    @Test
+    void verifiesAllFilesAndRejectsCorruptionOrAnIncompleteManifest() throws IOException {
+        Path rule = writeInputs();
+        Path archive = directory.resolve("archive");
+        assertEquals(0, run("run", rule.toString(), archive.toString(), "--gzip-evidence").status());
+
+        Path ledger = archive.resolve("ledger.csv.gz");
+        byte[] original = Files.readAllBytes(ledger);
+        Files.write(ledger, java.util.Arrays.copyOf(original, original.length - 1));
+        Invocation verify = run("verify-evidence", archive.toString());
+        assertEquals(1, verify.status(), verify.out());
+        assertTrue(verify.err().contains("ledger.csv.gz"), verify.err());
+
+        Files.write(ledger, original);
+        Files.delete(archive.resolve("rule.json"));
+        verify = run("verify-evidence", archive.toString());
+        assertEquals(1, verify.status(), verify.out());
+        assertTrue(verify.err().contains("rule.json"), verify.err());
+
+        Files.writeString(archive.resolve("evidence_manifest.json"), """
+                {"schema":"allocation-evidence/1.0","files":{}}
+                """);
+        verify = run("verify-evidence", archive.toString());
+        assertEquals(1, verify.status(), verify.out());
+        assertTrue(verify.err().contains("file list"), verify.err());
+    }
+
+    @Test
+    void aFailedCompressedRunLeavesNoEvidenceOrStagingDirectory() throws IOException {
+        Path rule = writeInputs();
+        Files.writeString(rule.resolveSibling("drivers.csv"), "plant,account,weight\nP1,A1,broken\n");
+        Path archive = directory.resolve("archive");
+
+        Invocation result = run("run", rule.toString(), archive.toString(), "--gzip-evidence");
+        assertEquals(1, result.status(), result.out());
+        assertFalse(Files.exists(archive));
+        try (var files = Files.list(directory)) {
+            assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith(".allocation-incomplete-")));
+        }
+    }
+
+    @Test
+    void truncatedGzipResultsCannotPublishAComparison() throws IOException {
+        Path rule = writeInputs();
+        Path archive = directory.resolve("archive");
+        assertEquals(0, run("run", rule.toString(), archive.toString(), "--gzip-evidence").status());
+        Path results = archive.resolve("results.csv.gz");
+        byte[] valid = Files.readAllBytes(results);
+        Path broken = directory.resolve("broken.csv.gz");
+        Files.write(broken, java.util.Arrays.copyOf(valid, valid.length - 4));
+        Path report = directory.resolve("reconcile");
+
+        Invocation reconcile = run("reconcile", "--actual", broken.toString(), "--reference", results.toString(),
+                "--streaming", "--out", report.toString());
+        assertEquals(1, reconcile.status(), reconcile.out());
+        assertFalse(Files.exists(report));
     }
 
     @Test

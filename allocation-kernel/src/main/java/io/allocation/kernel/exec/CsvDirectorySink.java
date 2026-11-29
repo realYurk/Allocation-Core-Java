@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Writes every artefact as a delimited file in a directory.
@@ -22,6 +23,9 @@ import java.util.List;
  * only, so no locking is needed and ordering is guaranteed.
  */
 public final class CsvDirectorySink implements RunSink, AutoCloseable {
+
+    static final List<String> EVIDENCE_FILES = List.of(
+            "results.csv", "ledger.csv", "source_to_pool.csv", "reconciliation.csv", "lineage_links.csv");
 
     private final CsvWriter results;
     private final CsvWriter ledger;
@@ -42,6 +46,11 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
 
     /** Creates the five evidence files inside {@code directory}. */
     public static CsvDirectorySink create(Path directory, AllocationSpec spec) {
+        return create(directory, spec, false);
+    }
+
+    static CsvDirectorySink create(Path directory, AllocationSpec spec, boolean gzip) {
+        List<CsvWriter> opened = new ArrayList<>(EVIDENCE_FILES.size());
         try {
             Files.createDirectories(directory);
             List<String> resultHeader = new ArrayList<>();
@@ -49,25 +58,48 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
             resultHeader.add("row_id");
             resultHeader.addAll(spec.dimensions());
             resultHeader.add("amount");
-            return new CsvDirectorySink(
-                    new CsvWriter(open(directory, "results.csv"), true).withHeader(resultHeader),
-                    new CsvWriter(open(directory, "ledger.csv"), true).withHeader(List.of(
+            List<List<String>> headers = List.of(
+                    resultHeader,
+                    List.of(
                             "stage", "rule", "pool", "target", "target_row_id", "pool_amount",
-                            "share_amount", "driver_weight", "driver_denominator", "allocated_amount")),
-                    new CsvWriter(open(directory, "source_to_pool.csv"), true).withHeader(List.of(
-                            "stage", "pool", "upstream_row_id", "input_amount")),
-                    new CsvWriter(open(directory, "reconciliation.csv"), true).withHeader(List.of(
-                            "stage", "pool", "input_amount", "output_amount", "delta", "status")),
-                    new CsvWriter(open(directory, "lineage_links.csv"), true).withHeader(List.of(
-                            "stage", "event", "parent_row_id", "child_row_id", "parent_amount")),
+                            "share_amount", "driver_weight", "driver_denominator", "allocated_amount"),
+                    List.of("stage", "pool", "upstream_row_id", "input_amount"),
+                    List.of("stage", "pool", "input_amount", "output_amount", "delta", "status"),
+                    List.of("stage", "event", "parent_row_id", "child_row_id", "parent_amount"));
+            for (int i = 0; i < EVIDENCE_FILES.size(); i++) {
+                String name = EVIDENCE_FILES.get(i) + (gzip ? ".gz" : "");
+                CsvWriter writer = open(directory.resolve(name), gzip);
+                opened.add(writer);
+                writer.withHeader(headers.get(i));
+            }
+            return new CsvDirectorySink(opened.get(0), opened.get(1), opened.get(2), opened.get(3), opened.get(4),
                     spec.precision());
-        } catch (IOException e) {
-            throw new CsvWriteException("cannot create evidence directory " + directory, e);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                closeAll(opened);
+            } catch (RuntimeException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure instanceof RuntimeException runtime ? runtime
+                    : new CsvWriteException("cannot create evidence directory " + directory, failure);
         }
     }
 
-    private static OutputStream open(Path directory, String name) throws IOException {
-        return Files.newOutputStream(directory.resolve(name));
+    private static CsvWriter open(Path path, boolean gzip) throws IOException {
+        OutputStream stream = Files.newOutputStream(path);
+        try {
+            if (gzip) {
+                stream = new GZIPOutputStream(stream, 64 * 1024);
+            }
+            return new CsvWriter(stream, true);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                stream.close();
+            } catch (IOException | RuntimeException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
+        }
     }
 
     @Override
@@ -108,11 +140,7 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
 
     @Override
     public void close() {
-        results.close();
-        ledger.close();
-        membership.close();
-        reconciliation.close();
-        lineage.close();
+        closeAll(List.of(results, ledger, membership, reconciliation, lineage));
     }
 
     /**
@@ -124,29 +152,27 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
      */
     public void abort() {
         try {
-            results.close();
+            close();
         } catch (RuntimeException ignored) {
             // best effort
         }
-        try {
-            ledger.close();
-        } catch (RuntimeException ignored) {
-            // best effort
+    }
+
+    private static void closeAll(List<CsvWriter> writers) {
+        RuntimeException failure = null;
+        for (CsvWriter writer : writers) {
+            try {
+                writer.close();
+            } catch (RuntimeException closing) {
+                if (failure == null) {
+                    failure = closing;
+                } else {
+                    failure.addSuppressed(closing);
+                }
+            }
         }
-        try {
-            membership.close();
-        } catch (RuntimeException ignored) {
-            // best effort
-        }
-        try {
-            reconciliation.close();
-        } catch (RuntimeException ignored) {
-            // best effort
-        }
-        try {
-            lineage.close();
-        } catch (RuntimeException ignored) {
-            // best effort
+        if (failure != null) {
+            throw failure;
         }
     }
 }

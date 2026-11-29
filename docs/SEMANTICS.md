@@ -307,6 +307,8 @@ PostgreSQL 的池和目标坐标仍以完整规范键保存。账本索引允许
 | `reconciliation.csv` | 池级守恒证据 |
 | `run_summary.json` | 输入/输出总额、池数、行数、status、输入 SHA-256、规则 SHA-256 |
 
+CLI 的 `--gzip-evidence` 模式将五张证据表按原 CSV 字节流分别压缩为 `.csv.gz`，并归档原始 `rule.json`、`run_summary.json` 和 `evidence_manifest.json`。清单格式为 `allocation-evidence/1.0`，记录七个归档文件的存储字节 SHA-256，全部文件同目录发布。`verify-evidence` 校验清单和全部文件，缺失或不匹配时退出失败。对账可读取 `.csv.gz`，输入 SHA-256 针对压缩文件的原始字节。
+
 ### 9.1 行序
 
 `results.csv` 的行序**不是全局排序**，而是"输入顺序 + 池排序 + 阶段推进"的自然结果 `[待钉死]`。

@@ -4,12 +4,14 @@ import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.coord.Utf8Order;
+import io.allocation.kernel.io.CsvFile;
 import io.allocation.kernel.io.CsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.SpecCodec;
 import io.allocation.kernel.text.Text;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,12 +89,20 @@ public final class ReferenceCsv {
             throw new AllocationException(ErrorCode.RULE_INVALID, "precision must be 0..6");
         }
         byte[] bytes;
+        byte[] csv;
         try {
             bytes = Files.readAllBytes(path);
+            if (CsvFile.isGzip(path)) {
+                try (var decoded = CsvFile.decode(path, new ByteArrayInputStream(bytes))) {
+                    csv = decoded.readAllBytes();
+                }
+            } else {
+                csv = bytes;
+            }
         } catch (IOException e) {
             throw new AllocationException(ErrorCode.INTERNAL, "cannot read " + path, e);
         }
-        CsvReader reader = new CsvReader(bytes);
+        CsvReader reader = new CsvReader(csv);
         List<String> header = reader.read();
         if (header == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID, path + ": empty file");

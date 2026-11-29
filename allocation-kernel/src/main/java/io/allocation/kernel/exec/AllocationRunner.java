@@ -2,7 +2,6 @@ package io.allocation.kernel.exec;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
-import io.allocation.kernel.io.CsvWriteException;
 import io.allocation.kernel.plan.Plan;
 import io.allocation.kernel.plan.Planner;
 import io.allocation.kernel.spec.AllocationSpec;
@@ -43,6 +42,11 @@ public final class AllocationRunner {
      * @return the run summary
      */
     public static RunSummary run(Path rulePath, Path outputDir, Executor.Options options) {
+        return run(rulePath, outputDir, options, false);
+    }
+
+    /** Runs with an optional gzip archive that includes the exact rule bytes and checksums. */
+    public static RunSummary run(Path rulePath, Path outputDir, Executor.Options options, boolean gzipEvidence) {
         byte[] ruleBytes;
         try {
             ruleBytes = Files.readAllBytes(rulePath);
@@ -69,27 +73,26 @@ public final class AllocationRunner {
             throw new AllocationException(ErrorCode.INTERNAL, "cannot create staging directory", e);
         }
 
-        CsvInput input = CsvInput.of(rulePath.toAbsolutePath().getParent(), spec);
-        CsvDirectorySink sink = CsvDirectorySink.create(staging, spec);
-        RunSummary summary;
+        boolean published = false;
         try {
-            summary = Executor.execute(plan, ruleSha, input, sink, options);
-        } catch (RuntimeException failure) {
-            sink.abort();
-            deleteQuietly(staging);
-            throw failure;
-        }
-        // Files must be closed before the directory can be renamed, on every platform.
-        sink.close();
-        try {
+            CsvInput input = CsvInput.of(rulePath.toAbsolutePath().getParent(), spec);
+            RunSummary summary;
+            try (CsvDirectorySink sink = CsvDirectorySink.create(staging, spec, gzipEvidence)) {
+                summary = Executor.execute(plan, ruleSha, input, sink, options);
+            }
             Files.writeString(staging.resolve("run_summary.json"), summary.toJson(), StandardCharsets.UTF_8);
+            if (gzipEvidence) {
+                EvidenceArchive.write(staging, ruleBytes);
+            }
             publish(staging, outputDir);
+            published = true;
             return summary;
-        } catch (IOException | RuntimeException failure) {
-            deleteQuietly(staging);
-            throw failure instanceof AllocationException allocationException
-                    ? allocationException
-                    : new AllocationException(ErrorCode.INTERNAL, "cannot publish output directory", failure);
+        } catch (IOException failure) {
+            throw new AllocationException(ErrorCode.INTERNAL, "cannot publish output directory", failure);
+        } finally {
+            if (!published) {
+                deleteQuietly(staging);
+            }
         }
     }
 
