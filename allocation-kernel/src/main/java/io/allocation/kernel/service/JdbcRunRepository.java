@@ -59,6 +59,9 @@ public final class JdbcRunRepository implements RunRepository {
     /** Rows per JDBC batch. Large enough to amortise the round trip, small enough to bound driver memory. */
     private static final int BATCH_SIZE = 1_000;
 
+    /** Stored as row offsets, so changing this interval still permits the positional fallback. */
+    private static final int RESULT_ANCHOR_INTERVAL = 1_024;
+
     private static final String INSERT_RUN = """
             INSERT INTO allocation_run (run_id, tenant_id, rule_code, rule_sha256, rule_json,
                                         idempotency_key, request_sha256, scale, status, input_amount,
@@ -127,6 +130,10 @@ public final class JdbcRunRepository implements RunRepository {
             VALUES (?, ?, ?, ?, ?, ?)
             """;
 
+    private static final String INSERT_RESULT_ANCHOR = """
+            INSERT INTO allocation_result_anchor (run_id, row_offset, seq) VALUES (?, ?, ?)
+            """;
+
     private static final String SELECT_RESULT = """
             SELECT stage_id, row_id, coordinate, amount, seq
               FROM allocation_result
@@ -140,6 +147,21 @@ public final class JdbcRunRepository implements RunRepository {
             SELECT stage_id, row_id, coordinate, amount, seq
               FROM allocation_result
              WHERE run_id = ?
+             ORDER BY seq
+             LIMIT ? OFFSET ?
+            """;
+
+    private static final String SELECT_RESULT_FROM_ANCHOR = """
+            SELECT stage_id, row_id, coordinate, amount, seq
+              FROM allocation_result
+             WHERE run_id = ?
+               AND seq >= (
+                   SELECT anchor.seq
+                     FROM allocation_result_anchor anchor
+                     JOIN allocation_run run ON run.run_id = anchor.run_id
+                    WHERE anchor.run_id = ? AND anchor.row_offset = ?
+                      AND run.status = 'PUBLISHED' AND run.result_count IS NOT NULL
+               )
              ORDER BY seq
              LIMIT ? OFFSET ?
             """;
@@ -240,7 +262,7 @@ public final class JdbcRunRepository implements RunRepository {
                 requireUnfinished(connection, runId);
             }
             connection.setAutoCommit(false);
-            return new JdbcEvidenceWriter(runId, connection);
+            return new JdbcEvidenceWriter(runId, connection, checkUnfinished);
         } catch (SQLException e) {
             closeQuietly(connection);
             throw translate("open an evidence writer", e);
@@ -282,14 +304,19 @@ public final class JdbcRunRepository implements RunRepository {
         private final PreparedStatement poolStatement;
         private final PreparedStatement lineStatement;
         private final PreparedStatement resultStatement;
+        private final boolean publishing;
+        private PreparedStatement anchors;
         private long seq;
+        private long resultRows;
+        private boolean resultsPending;
         private int pending;
         private boolean committed;
         private boolean closed;
 
-        JdbcEvidenceWriter(String runId, Connection connection) throws SQLException {
+        JdbcEvidenceWriter(String runId, Connection connection, boolean publishing) throws SQLException {
             this.runId = runId;
             this.connection = connection;
+            this.publishing = publishing;
             this.poolStatement = connection.prepareStatement(INSERT_POOL);
             this.lineStatement = connection.prepareStatement(INSERT_LINE);
             this.resultStatement = connection.prepareStatement(INSERT_RESULT);
@@ -345,6 +372,17 @@ public final class JdbcRunRepository implements RunRepository {
                 resultStatement.setString(5, line.coord().key());
                 resultStatement.setLong(6, line.amount());
                 resultStatement.addBatch();
+                long offset = resultRows++;
+                if (publishing && offset > 0 && offset % RESULT_ANCHOR_INTERVAL == 0) {
+                    if (anchors == null) {
+                        anchors = connection.prepareStatement(INSERT_RESULT_ANCHOR);
+                    }
+                    anchors.setString(1, runId);
+                    anchors.setLong(2, offset);
+                    anchors.setLong(3, seq);
+                    anchors.addBatch();
+                }
+                resultsPending = true;
                 count();
             } catch (SQLException e) {
                 throw translate("write results", e);
@@ -366,6 +404,13 @@ public final class JdbcRunRepository implements RunRepository {
             poolStatement.executeBatch();
             lineStatement.executeBatch();
             resultStatement.executeBatch();
+            if (anchors != null) {
+                anchors.executeBatch();
+            }
+            if (!publishing && resultsPending) {
+                invalidateResultIndex(connection, runId);
+            }
+            resultsPending = false;
             pending = 0;
         }
 
@@ -383,6 +428,7 @@ public final class JdbcRunRepository implements RunRepository {
                 writeBatch();
                 if (published != null) {
                     updateRun(connection, published, PUBLISH_RUN);
+                    discardAnchorsForPreloadedResults(connection, runId, resultRows);
                 }
                 connection.commit();
                 committed = true;
@@ -410,7 +456,7 @@ public final class JdbcRunRepository implements RunRepository {
                     discardEvidence(runId, cleanupConnection);
                 }
             } finally {
-                closeQuietly(resultStatement, lineStatement, poolStatement, connection);
+                closeQuietly(anchors, resultStatement, lineStatement, poolStatement, connection);
             }
         }
     }
@@ -449,13 +495,28 @@ public final class JdbcRunRepository implements RunRepository {
     private static void deleteUnpublishedEvidence(Connection connection, String runId) throws SQLException {
         // A failed commit call can mean the server committed and only its reply was lost.
         String unpublished = " AND NOT EXISTS (SELECT 1 FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED')";
-        for (String table : List.of("allocation_result", "allocation_line", "allocation_pool")) {
+        for (String table : List.of("allocation_result_anchor", "allocation_result", "allocation_line", "allocation_pool")) {
             try (PreparedStatement statement = connection.prepareStatement(
                     "DELETE FROM " + table + " WHERE run_id = ?" + unpublished)) {
                 statement.setString(1, runId);
                 statement.setString(2, runId);
                 statement.executeUpdate();
             }
+        }
+    }
+
+    private static void discardAnchorsForPreloadedResults(Connection connection, String runId, long written)
+            throws SQLException {
+        // A caller can atomically publish a run that already contains result rows. In that case
+        // positions seen by this writer alone do not describe the full sorted result.
+        try (PreparedStatement statement = connection.prepareStatement("""
+                DELETE FROM allocation_result_anchor
+                 WHERE run_id = ? AND (SELECT result_count FROM allocation_run WHERE run_id = ?) <> ?
+                """)) {
+            statement.setString(1, runId);
+            statement.setString(2, runId);
+            statement.setLong(3, written);
+            statement.executeUpdate();
         }
     }
 
@@ -718,13 +779,24 @@ public final class JdbcRunRepository implements RunRepository {
                     statement.executeBatch();
                 }
             }
-            // Bulk import can append to a published run whose original sequence numbers have gaps.
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "UPDATE allocation_run SET result_count = NULL WHERE run_id = ? AND result_count IS NOT NULL")) {
-                statement.setString(1, runId);
-                statement.executeUpdate();
-            }
+            invalidateResultIndex(connection, runId);
         });
+    }
+
+    private static void invalidateResultIndex(Connection connection, String runId) throws SQLException {
+        // A low-level import can fill sequence gaps before a previously indexed position.
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE allocation_run SET result_count = NULL WHERE run_id = ? AND result_count IS NOT NULL")) {
+            update.setString(1, runId);
+            if (update.executeUpdate() == 0) {
+                return;
+            }
+        }
+        try (PreparedStatement delete = connection.prepareStatement(
+                "DELETE FROM allocation_result_anchor WHERE run_id = ?")) {
+            delete.setString(1, runId);
+            delete.executeUpdate();
+        }
     }
 
     @Override
@@ -823,7 +895,28 @@ public final class JdbcRunRepository implements RunRepository {
 
     @Override
     public List<RunSink.ResultLine> resultsAtOffset(String runId, long offset, int limit) {
+        if (offset >= RESULT_ANCHOR_INTERVAL && limit > 0) {
+            List<RunSink.ResultLine> indexed = readIndexedResults(runId, offset, limit);
+            if (!indexed.isEmpty()) {
+                return indexed;
+            }
+        }
         return readResults(runId, offset, limit, true).rows();
+    }
+
+    private List<RunSink.ResultLine> readIndexedResults(String runId, long offset, int limit) {
+        int remainder = (int) (offset % RESULT_ANCHOR_INTERVAL);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(SELECT_RESULT_FROM_ANCHOR)) {
+            statement.setString(1, runId);
+            statement.setString(2, runId);
+            statement.setLong(3, offset - remainder);
+            statement.setInt(4, limit);
+            statement.setInt(5, remainder);
+            return readResultPage(statement).rows();
+        } catch (SQLException e) {
+            throw translate("read indexed results", e);
+        }
     }
 
     @Override
@@ -855,18 +948,22 @@ public final class JdbcRunRepository implements RunRepository {
             statement.setString(1, runId);
             statement.setLong(byOffset ? 3 : 2, Math.max(0L, position));
             statement.setInt(byOffset ? 2 : 3, limit);
-            try (ResultSet rs = statement.executeQuery()) {
-                List<RunSink.ResultLine> out = new ArrayList<>();
-                long lastSeq = 0;
-                while (rs.next()) {
-                    out.add(new RunSink.ResultLine(rs.getString(1), rs.getString(2),
-                            coordinate(rs.getString(3)), rs.getLong(4)));
-                    lastSeq = rs.getLong(5);
-                }
-                return new ResultPage(out, lastSeq);
-            }
+            return readResultPage(statement);
         } catch (SQLException e) {
             throw translate("read results", e);
+        }
+    }
+
+    private static ResultPage readResultPage(PreparedStatement statement) throws SQLException {
+        try (ResultSet rs = statement.executeQuery()) {
+            List<RunSink.ResultLine> out = new ArrayList<>();
+            long lastSeq = 0;
+            while (rs.next()) {
+                out.add(new RunSink.ResultLine(rs.getString(1), rs.getString(2),
+                        coordinate(rs.getString(3)), rs.getLong(4)));
+                lastSeq = rs.getLong(5);
+            }
+            return new ResultPage(out, lastSeq);
         }
     }
 

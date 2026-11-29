@@ -93,3 +93,11 @@ CREATE TABLE IF NOT EXISTS allocation_result (
   amount     INTEGER NOT NULL,
   PRIMARY KEY (run_id, seq)
 );
+
+-- Every 1,024th row position maps to its actual sequence number for deep pages.
+CREATE TABLE IF NOT EXISTS allocation_result_anchor (
+  run_id     TEXT    NOT NULL REFERENCES allocation_run (run_id) ON DELETE CASCADE,
+  row_offset INTEGER NOT NULL,
+  seq        INTEGER NOT NULL,
+  PRIMARY KEY (run_id, row_offset)
+);

@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </pre>
  *
  * <p>What it proves is deliberately narrower than the SQLite suite (which runs every assertion on every
- * CI build): the MySQL DDL parses and creates four usable tables, and the repository's core invariants —
+ * CI build): the MySQL DDL creates the evidence and pagination tables, and the repository's core invariants —
  * round-trip, idempotency, keyset pagination, tenant scoping, unicode coordinates, status sweep ordering
  * — hold when the SQL actually goes to MySQL. The last test pushes one complete run through the full
  * service layer, exercising the streaming evidence path ({@code RepositorySink} → batched commits) that
@@ -85,7 +85,7 @@ class JdbcMySqlTest {
     }
 
     @Test
-    void schemaHasTheFourTablesTheEngineWrites() throws SQLException {
+    void schemaHasEveryTableTheEngineWrites() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
             try (var rs = statement.executeQuery(
@@ -95,7 +95,8 @@ class JdbcMySqlTest {
                 while (rs.next()) {
                     tables.add(rs.getString(1));
                 }
-                assertEquals(List.of("allocation_line", "allocation_pool", "allocation_result", "allocation_run"),
+                assertEquals(List.of("allocation_line", "allocation_pool", "allocation_result",
+                                "allocation_result_anchor", "allocation_run"),
                         tables);
             }
         }

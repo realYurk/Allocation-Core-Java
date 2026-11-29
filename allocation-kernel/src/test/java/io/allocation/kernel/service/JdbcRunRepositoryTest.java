@@ -319,6 +319,63 @@ class JdbcRunRepositoryTest {
         assertEquals(0, repository.resultCount(run.runId()));
     }
 
+    @Test
+    void discardsAlreadyFlushedAnchorsWhenPublicationFails() throws SQLException {
+        var run = state("01FAILANCHOR", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var coord = new Coord(new String[]{"P1", "A1"});
+        assertThrows(IllegalStateException.class, () -> repository.writeAndPublish(run.runId(), writer -> {
+            for (int i = 0; i < 2_000; i++) {
+                writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1L));
+            }
+            throw new IllegalStateException("stop before publication");
+        }));
+        assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals(0, repository.resultCount(run.runId()));
+    }
+
+    @Test
+    void atomicallyPublishedRunsWithPreloadedResultsUsePhysicalOffsets() throws SQLException {
+        var run = state("01PRELOAD", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var coord = new Coord(new String[]{"P1", "A1"});
+        repository.saveResults(run.runId(), List.of(new RunSink.ResultLine("st1", "preloaded", coord, 1L)));
+
+        repository.writeAndPublish(run.runId(), writer -> {
+            writer.pool(new RunRepository.PoolRecord("st1", "pool", 1L, 1L, 1));
+            for (int i = 0; i < 1_101; i++) {
+                writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1L));
+            }
+            return run.published(1_102L, 1_102L, 1, 1_102L, 1_700_000_001_000L);
+        });
+
+        assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals(1_102, repository.resultCount(run.runId()));
+        assertEquals("row-1023", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+    }
+
+    @Test
+    void bulkImportIntoASequenceGapInvalidatesPublishedAnchors() throws SQLException {
+        var run = state("01IMPORTINDEX", RunRepository.Status.RUNNING, 1_700_000_000_000L);
+        repository.insert(run);
+        var coord = new Coord(new String[]{"P1", "A1"});
+        repository.writeAndPublish(run.runId(), writer -> {
+            // The first result has sequence 2, so the bulk importer can occupy sequence 1.
+            writer.pool(new RunRepository.PoolRecord("st1", "pool", 1L, 1L, 1));
+            for (int i = 0; i < 1_101; i++) {
+                writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1L));
+            }
+            return run.published(1_101L, 1_101L, 1, 1_101L, 1_700_000_001_000L);
+        });
+
+        assertEquals(List.of(1024L), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals("row-1024", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+        repository.saveResults(run.runId(), List.of(new RunSink.ResultLine("st1", "imported", coord, 1L)));
+        assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
+        assertEquals(1_102, repository.resultCount(run.runId()));
+        assertEquals("row-1023", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+    }
+
     private DataSource wrapConnections(Function<Connection, Connection> wrapper) {
         return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
                 new Class<?>[]{DataSource.class}, (proxy, method, args) -> {

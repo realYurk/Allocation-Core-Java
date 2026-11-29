@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -164,6 +165,7 @@ class JdbcServiceTest {
             engine.await(run.runId(), Duration.ofSeconds(30));
 
             assertEquals(6_000L, storedResultCount(dataSource, run.runId()));
+            assertEquals(List.of(1024L, 2048L, 3072L, 4096L, 5120L), anchorOffsets(dataSource, run.runId()));
             assertEquals("P10000", engine.result(run.runId(), 1, 2).lines().getFirst().coord().get("plant"));
             assertEquals("P10001", engine.result(run.runId(), 2, 2).lines().getFirst().coord().get("plant"));
             assertEquals("P12999", engine.result(run.runId(), 3000, 2).lines().getFirst().coord().get("plant"));
@@ -173,6 +175,22 @@ class JdbcServiceTest {
             assertEquals(6_000, summary.actualRows());
             assertEquals(6_000, summary.matched());
             assertEquals(0, summary.actualDuplicateRows());
+
+            var acrossAnchor = store.resultsAtOffset(run.runId(), 1023, 3);
+            assertEquals(List.of("P10511", "P10512", "P10512"),
+                    acrossAnchor.stream().map(line -> line.coord().member(0)).toList());
+            var indexedPage = store.resultsAtOffset(run.runId(), 1024, 3);
+            assertEquals(List.of("A1", "A2", "A1"), indexedPage.stream().map(line -> line.coord().member(1)).toList());
+            assertEquals(List.of("P10512", "P10512", "P10513"),
+                    indexedPage.stream().map(line -> line.coord().member(0)).toList());
+
+            var duplicate = assertThrows(AllocationException.class, () -> store.saveResults(run.runId(),
+                    List.of(new RunSink.ResultLine("st1", "duplicate", new Coord(new String[]{"P0", "A1"}), 1L))));
+            assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, duplicate.code());
+            assertEquals(List.of(1024L, 2048L, 3072L, 4096L, 5120L), anchorOffsets(dataSource, run.runId()));
+            assertEquals(6_000, store.resultCount(run.runId()));
+            assertEquals(indexedPage, store.resultsAtOffset(run.runId(), 1024, 3));
+            assertTrue(store.resultsAtOffset(run.runId(), Long.MAX_VALUE, 3).isEmpty());
         }
     }
 
@@ -404,6 +422,34 @@ class JdbcServiceTest {
         RunResult result = template.result(runId, 1, 10);
         assertEquals(1, result.total());
         assertEquals("50.00", result.lines().getFirst().amount().format());
+    }
+
+    @Test
+    void streamingImportAlsoInvalidatesThePublishedCount() throws SQLException {
+        String runId = submitWithoutDetails();
+        assertEquals(0L, storedResultCount(database, runId));
+        try (var writer = repository.openEvidence(runId)) {
+            writer.result(new RunSink.ResultLine("st1", "imported",
+                    new Coord(new String[]{"P1", "A1"}), 50_00L));
+            writer.commit();
+        }
+        assertNull(storedResultCount(database, runId));
+        assertEquals(1, template.result(runId, 1, 10).total());
+    }
+
+    static List<Long> anchorOffsets(DataSource dataSource, String runId) throws SQLException {
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement(
+                     "SELECT row_offset FROM allocation_result_anchor WHERE run_id = ? ORDER BY row_offset")) {
+            statement.setString(1, runId);
+            try (var rows = statement.executeQuery()) {
+                List<Long> offsets = new ArrayList<>();
+                while (rows.next()) {
+                    offsets.add(rows.getLong(1));
+                }
+                return offsets;
+            }
+        }
     }
 
     private static Long storedResultCount(DataSource dataSource, String runId) throws SQLException {

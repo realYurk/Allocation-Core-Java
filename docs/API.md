@@ -278,6 +278,8 @@ HTTP 请求保留 `path` 字段，值使用宿主注册的数据集 ID。有效 
 
 JDBC 发布时存储实际保存的行数，新运行的分页 `total` 直接使用该值。关闭明细保留时，`total` 为零，运行进度仍反映计算行数。旧运行和批量导入记录按证据行计数。
 
+新发布的 JDBC 运行每隔 1,024 条结果保存一个页定位点。跳页时从最近的定位点读取，再跳过区间内的剩余行。直接跳页和逐页读取使用相同的顺序。历史记录和导入结果缺少定位点时从原有偏移查询读取。
+
 ### 2.5 `POST /allocation/runs/{runId}/reconcile`
 
 ```json
@@ -383,11 +385,13 @@ MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3
 该迁移重建相关索引，使租户与幂等键区分大小写、重音和尾随空格。升级前备份，按表大小安排迁移窗口。
 
 现有 PostgreSQL 库另需执行 [长坐标索引迁移](../ddl/migrations/003-postgres-long-coordinates.sql)。
-
-现有 JDBC 库需应用 [结果行数迁移](../ddl/migrations/004-jdbc-result-count.sql)。迁移新增可空列，历史运行无需回填。使用当前 DDL 建立的新库已包含此列。
 它在同一事务内创建新索引并移除旧索引，保留所有明细。用包含分摊表的 schema 作为搜索路径，按账本大小安排写入维护窗口。
 
-四张表为 `allocation_run`、`allocation_pool`、`allocation_line` 和 `allocation_result`。
+现有 JDBC 库需应用 [结果行数迁移](../ddl/migrations/004-jdbc-result-count.sql)。迁移新增可空列，历史运行无需回填。使用当前 DDL 建立的新库已包含此列。
+
+已有库升级前，按数据库应用 [MySQL 分页定位迁移](../ddl/migrations/005-mysql-result-anchors.sql) 或 [PostgreSQL／SQLite 分页定位迁移](../ddl/migrations/005-jdbc-result-anchors.sql)。迁移只创建空的定位表，历史记录无需回填。
+
+`allocation_run`、`allocation_pool`、`allocation_line` 和 `allocation_result` 保存分摊证据，`allocation_result_anchor` 保存分页定位点。
 对账结果通过 `ReconcileOutcome` 返回，`summary.json` 和 `differences.csv` 可用于离线核验及归档。
 
 `allocation_result` 存的是最终答案（一条终端输出行），`allocation_line` 存的是它怎么来的
@@ -427,7 +431,7 @@ D-035：一个 run 必须能用自己执行时的那份规则来解释自己的�
 
 **租户**：`allocation_run.tenant_id` 默认 `''`，单租户部署下永远是这个值，唯一键因此退化回
 "`idempotency_key` 唯一"，与从前逐字相同——同一份 SQL 在两种部署下都跑，没有"多租户模式"开关。子表
-（`allocation_pool` / `allocation_line` / `allocation_result`）**没有** `tenant_id`：
+（`allocation_pool` / `allocation_line` / `allocation_result` / `allocation_result_anchor`）**没有** `tenant_id`：
 `run_id` 是全局主键，这些行只能经由一个 run 到达，而租户在 run 上已经判过了。需要"按租户列出 run"的
 宿主，自己加一个 `(tenant_id, create_time)` 索引——组件从不发这条查询。
 
