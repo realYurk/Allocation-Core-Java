@@ -483,7 +483,9 @@ Spring Boot 通过 `allocation.retain-provenance=true` 启用。直接使用 Jav
 - 用父行 ID 查到对应账本的 `targetRowId`，再把该决策的阶段和池传给 `membershipsForPool(runId, stageId, poolKey, afterSequence, limit)`，读取入池的来源行 ID 和金额。
 - 两个 Java 方法按证据顺序分页。首批传 `afterSequence=0`，随后传返回的 `nextSequence`，值为 `null` 时已到末尾。每页 1 至 5,000 条。金额单位取该运行的精度。
 
-查询沿用发布状态和租户可见性校验。关闭采集后仍可查询此前保存的证据。空页表示没有匹配的已保存证据，历史运行和采集关闭的运行也可能返回空页。
+查询沿用发布状态和租户可见性校验。关闭采集后仍可查询此前保存的证据。
+
+调用 `provenanceCaptureStatus(runId)` 区分空页的含义。`CAPTURED` 表示采集随运行发布，空页表示当前条件没有匹配项。`UNCONFIRMED` 表示缺少采集完成记录，适用于历史运行、采集关闭或未保留结果明细的运行。旧运行已有的证据仍可分页读取。该方法沿用 006 表结构。
 
 ## 5. 配置项
 

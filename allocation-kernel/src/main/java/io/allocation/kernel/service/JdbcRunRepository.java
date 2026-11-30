@@ -153,6 +153,13 @@ public final class JdbcRunRepository implements RunRepository {
              WHERE run_id = ? AND kind = ? AND subject_sha256 = ? AND subject_key = ? AND seq > ?
             """;
 
+    // Sequence zero is reserved for the publication marker. Audit pages contain positive sequences.
+    private static final String INSERT_PROVENANCE_CAPTURE = """
+            INSERT INTO allocation_provenance
+                   (run_id, seq, kind, stage_id, subject_key, subject_sha256, event_code, parent_row_id, amount)
+            VALUES (?, 0, 'C', '', '', ?, NULL, '', 0)
+            """;
+
     private static final String SELECT_RESULT = """
             SELECT stage_id, row_id, coordinate, amount, seq
               FROM allocation_result
@@ -348,8 +355,11 @@ public final class JdbcRunRepository implements RunRepository {
         private long provenanceSequence;
         private long resultRows;
         private int pendingResults;
+        private int pendingProvenance;
         private int pending;
         private boolean exactResultCount;
+        private boolean captureProvenance;
+        private boolean exactProvenanceCount = true;
         private AllocationException writeFailure;
         private boolean committed;
         private boolean closed;
@@ -439,6 +449,11 @@ public final class JdbcRunRepository implements RunRepository {
         }
 
         @Override
+        public void beginProvenanceCapture() {
+            captureProvenance = publishing && wantsProvenance();
+        }
+
+        @Override
         public void membership(RunSink.MembershipLine line) {
             writeProvenance(MEMBERSHIP, line.stage(), line.pool(), null, line.upstreamRowId(), line.inputAmount());
         }
@@ -468,6 +483,7 @@ public final class JdbcRunRepository implements RunRepository {
                 provenance.setString(8, parentRow);
                 provenance.setLong(9, amount);
                 provenance.addBatch();
+                pendingProvenance++;
                 count();
             } catch (SQLException e) {
                 throw recordWriteFailure("write source and lineage evidence", e);
@@ -497,25 +513,35 @@ public final class JdbcRunRepository implements RunRepository {
             lineStatement.executeBatch();
             int[] inserted = resultStatement.executeBatch();
             if (exactResultCount) {
-                exactResultCount = inserted.length == pendingResults;
-                for (int rows : inserted) {
-                    if (rows != 1) {
-                        exactResultCount = false;
-                        break;
-                    }
-                }
+                exactResultCount = confirmsInserts(inserted, pendingResults);
             }
             if (anchors != null) {
                 anchors.executeBatch();
             }
             if (provenance != null) {
-                provenance.executeBatch();
+                int[] affected = provenance.executeBatch();
+                if (captureProvenance && exactProvenanceCount) {
+                    exactProvenanceCount = confirmsInserts(affected, pendingProvenance);
+                }
             }
             if (!publishing && pendingResults > 0) {
                 invalidateResultIndex(connection, runId);
             }
             pendingResults = 0;
+            pendingProvenance = 0;
             pending = 0;
+        }
+
+        private static boolean confirmsInserts(int[] affected, int expected) {
+            if (affected.length != expected) {
+                return false;
+            }
+            for (int rows : affected) {
+                if (rows != 1) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         @Override
@@ -540,11 +566,37 @@ public final class JdbcRunRepository implements RunRepository {
                         updateRun(connection, published, PUBLISH_WITH_RECOUNT, null);
                         discardUnreliableAnchors(connection, runId, resultRows, preloaded);
                     }
+                    if (captureProvenance) {
+                        completeProvenance();
+                    }
                 }
                 connection.commit();
                 committed = true;
             } catch (SQLException e) {
                 throw translate(published == null ? "commit evidence" : "publish a run", e);
+            }
+        }
+
+        private void completeProvenance() throws SQLException {
+            if (!exactProvenanceCount) {
+                try (PreparedStatement count = connection.prepareStatement(
+                        "SELECT COUNT(*) FROM allocation_provenance WHERE run_id = ? AND seq > 0")) {
+                    count.setString(1, runId);
+                    try (ResultSet found = count.executeQuery()) {
+                        if (!found.next() || found.getLong(1) != provenanceSequence) {
+                            throw new AllocationException(ErrorCode.INTERNAL,
+                                    "stored provenance differs from captured evidence for run " + runId);
+                        }
+                    }
+                }
+            }
+            try (PreparedStatement marker = connection.prepareStatement(INSERT_PROVENANCE_CAPTURE)) {
+                marker.setString(1, runId);
+                marker.setString(2, provenanceHash(null, ""));
+                if (marker.executeUpdate() != 1) {
+                    throw new AllocationException(ErrorCode.INTERNAL,
+                            "cannot record provenance completion for run " + runId);
+                }
             }
         }
 
@@ -996,6 +1048,27 @@ public final class JdbcRunRepository implements RunRepository {
         }
     }
 
+    /** Whether a published run has a persisted provenance completion marker. */
+    public enum ProvenanceCaptureStatus {
+        CAPTURED,
+        UNCONFIRMED
+    }
+
+    /** Reads capture status independently of whether a pool or child-row query matches any evidence. */
+    public ProvenanceCaptureStatus provenanceCaptureStatus(String runId) {
+        requirePublishedProvenance(runId);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT 1 FROM allocation_provenance WHERE run_id = ? AND seq = 0 AND kind = 'C'")) {
+            statement.setString(1, runId);
+            try (ResultSet row = statement.executeQuery()) {
+                return row.next() ? ProvenanceCaptureStatus.CAPTURED : ProvenanceCaptureStatus.UNCONFIRMED;
+            }
+        } catch (SQLException e) {
+            throw translate("read provenance capture status", e);
+        }
+    }
+
     /** One ordered page of audit rows. Pass zero initially and use the next sequence for later pages. */
     public record ProvenancePage<T>(List<T> rows, Long nextSequence) {
         public ProvenancePage {
@@ -1029,11 +1102,7 @@ public final class JdbcRunRepository implements RunRepository {
             throw new AllocationException(ErrorCode.RULE_INVALID,
                     "provenance cursor must be nonnegative and limit must be 1.." + MAX_PROVENANCE_PAGE_SIZE);
         }
-        RunRecord run = find(runId).orElseThrow(() ->
-                new AllocationException(ErrorCode.RUN_NOT_FOUND, "run not found: " + runId));
-        if (run.status() != Status.PUBLISHED) {
-            throw new AllocationException(ErrorCode.RESULT_NOT_PUBLISHED, "run is not published: " + runId);
-        }
+        requirePublishedProvenance(runId);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(SELECT_PROVENANCE + " ORDER BY seq LIMIT ?")) {
             statement.setString(1, runId);
@@ -1059,6 +1128,14 @@ public final class JdbcRunRepository implements RunRepository {
             }
         } catch (SQLException e) {
             throw translate("read source and lineage evidence", e);
+        }
+    }
+
+    private void requirePublishedProvenance(String runId) {
+        RunRecord run = find(runId).orElseThrow(() ->
+                new AllocationException(ErrorCode.RUN_NOT_FOUND, "run not found: " + runId));
+        if (run.status() != Status.PUBLISHED) {
+            throw new AllocationException(ErrorCode.RESULT_NOT_PUBLISHED, "run is not published: " + runId);
         }
     }
 

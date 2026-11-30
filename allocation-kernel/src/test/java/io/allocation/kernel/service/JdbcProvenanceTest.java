@@ -47,6 +47,9 @@ class JdbcProvenanceTest {
             template.await(run.runId(), Duration.ofSeconds(20));
 
             String child = reader.results(run.runId(), 0, 1).getFirst().rowId();
+            assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED,
+                    reader.provenanceCaptureStatus(run.runId()));
+            assertTrue(reader.lineageForChild(run.runId(), "unmatched-child", 0, 1).rows().isEmpty());
             var edges = goldenRows("lineage_links.csv").stream().filter(row -> child.equals(row.get(3)))
                     .map(row -> new RunSink.LineageLine(row.get(0), row.get(1), row.get(2), row.get(3),
                             Decimal.parseScaled(row.get(4), 2))).toList();
@@ -72,6 +75,8 @@ class JdbcProvenanceTest {
             var otherTenant = new JdbcRunRepository(database, () -> "provenance-other", true);
             assertEquals(ErrorCode.RUN_NOT_FOUND, assertThrows(AllocationException.class,
                     () -> otherTenant.lineageForChild(run.runId(), child, 0, 1)).code());
+            assertEquals(ErrorCode.RUN_NOT_FOUND, assertThrows(AllocationException.class,
+                    () -> otherTenant.provenanceCaptureStatus(run.runId())).code());
             var replay = template.submit(RunCommand.builder().ruleCode("rule").source(new AmountSource.Csv(CORPUS))
                     .idempotencyKey("merge-audit").build());
             assertTrue(replay.idempotentReplay());
@@ -81,6 +86,8 @@ class JdbcProvenanceTest {
             var withoutDetails = template.submit(RunCommand.builder().ruleCode("rule")
                     .source(new AmountSource.Csv(CORPUS)).options(new RunCommand.Options(1, false, false)).build());
             template.await(withoutDetails.runId(), Duration.ofSeconds(20));
+            assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.UNCONFIRMED,
+                    reader.provenanceCaptureStatus(withoutDetails.runId()));
             assertTrue(reader.lineageForChild(withoutDetails.runId(), child, 0, 1).rows().isEmpty());
             assertTrue(reader.membershipsForPool(withoutDetails.runId(), decision.stage(), decision.pool(), 0, 1)
                     .rows().isEmpty());
@@ -102,12 +109,15 @@ class JdbcProvenanceTest {
             return published.published(42, 42, 1, 0, 2);
         });
         assertEquals(List.of(source), repository.membershipsForPool(published.runId(), stage, pool, 0, 1).rows());
+        assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.UNCONFIRMED,
+                repository.provenanceCaptureStatus(published.runId()));
         assertTrue(repository.membershipsForPool(published.runId(), "a", pool, 0, 1).rows().isEmpty());
         assertTrue(repository.lineageForChild(published.runId(), "Child", 0, 1).rows().isEmpty());
 
         var failed = RunRecoveryTest.recoveryRecord(RunIds.next(), 2);
         repository.insert(failed);
         assertThrows(IllegalStateException.class, () -> repository.writeAndPublish(failed.runId(), writer -> {
+            writer.beginProvenanceCapture();
             for (int i = 0; i < 501; i++) {
                 writer.membership(source);
                 writer.lineage(edge);
@@ -126,9 +136,52 @@ class JdbcProvenanceTest {
         assertEquals(2, storedProvenance(database, abandoned.runId()));
         assertEquals(ErrorCode.RESULT_NOT_PUBLISHED, assertThrows(AllocationException.class,
                 () -> repository.lineageForChild(abandoned.runId(), "child", 0, 1)).code());
+        assertEquals(ErrorCode.RESULT_NOT_PUBLISHED, assertThrows(AllocationException.class,
+                () -> repository.provenanceCaptureStatus(abandoned.runId())).code());
         assertEquals(1, RunRecovery.abandonAllInterrupted(new JdbcRunRepository(database), 2));
         assertEquals(0, storedProvenance(database, abandoned.runId()));
         assertEquals(List.of(edge), repository.lineageForChild(published.runId(), "child", 0, 1).rows());
+    }
+
+    @Test
+    void emptyEngineRunHasACompletionMarker(@TempDir Path directory) throws IOException, SQLException {
+        var database = SchemaFixture.freshDatabase(directory);
+        var repository = new JdbcRunRepository(database, TenantProvider.none(), true);
+        Files.writeString(directory.resolve("rule.json"), JdbcServiceTest.RULE);
+        Files.writeString(directory.resolve("amounts.csv"), "plant,account,amount\n");
+        Files.writeString(directory.resolve("drivers.csv"), "plant,account,weight\nP1,A1,1\n");
+        try (var template = new DefaultAllocationTemplate(repository, new DirectoryRuleResolver(directory), directory)) {
+            var run = template.submit(RunCommand.builder().ruleCode("rule").source(new AmountSource.Csv(directory))
+                    .build());
+            var result = template.await(run.runId(), Duration.ofSeconds(10));
+            assertEquals(0, result.total());
+            assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED,
+                    repository.provenanceCaptureStatus(run.runId()));
+            assertEquals(1, storedProvenance(database, run.runId()));
+            assertTrue(repository.lineageForChild(run.runId(), "child", 0, 1).rows().isEmpty());
+        }
+    }
+
+    @Test
+    void silentlySkippedEvidenceCannotBeMarkedComplete(@TempDir Path directory) throws IOException, SQLException {
+        var database = SchemaFixture.freshDatabase(directory);
+        var repository = new JdbcRunRepository(database, TenantProvider.none(), true);
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TRIGGER skip_provenance BEFORE INSERT ON allocation_provenance
+                    WHEN NEW.parent_row_id = 'skip' BEGIN SELECT RAISE(IGNORE); END
+                    """);
+        }
+        var run = RunRecoveryTest.recoveryRecord(RunIds.next(), 1);
+        repository.insert(run);
+        var error = assertThrows(AllocationException.class, () -> repository.writeAndPublish(run.runId(), writer -> {
+            writer.beginProvenanceCapture();
+            writer.lineage(new RunSink.LineageLine("stage", "MERGE", "skip", "child", 1));
+            return run.published(1, 1, 0, 0, 2);
+        }));
+        assertTrue(error.getMessage().contains("stored provenance"));
+        assertEquals(RunRepository.Status.RUNNING, repository.find(run.runId()).orElseThrow().status());
+        assertEquals(0, storedProvenance(database, run.runId()));
     }
 
     private static List<List<String>> goldenRows(String name) throws IOException {

@@ -266,7 +266,7 @@ class JdbcRunRepositoryTest {
     }
 
     @Test
-    void lostCommitAcknowledgementKeepsThePublishedCountAndAnchors() throws SQLException {
+    void lostCommitAcknowledgementKeepsThePublishedCountAnchorsAndProvenanceStatus() throws SQLException {
         var run = state("01KEEP", RunRepository.Status.RUNNING, 1_700_000_000_000L);
         repository.insert(run);
         var expected = run.published(2_101, 2_101, 1, 2_101, 1_700_000_001_000L);
@@ -284,8 +284,9 @@ class JdbcRunRepositoryTest {
             }
             return response;
         }));
-        var lossyRepository = new JdbcRunRepository(lossyDatabase);
+        var lossyRepository = new JdbcRunRepository(lossyDatabase, TenantProvider.none(), true);
         var published = lossyRepository.writeAndPublish(run.runId(), writer -> {
+            writer.beginProvenanceCapture();
             writeUnitResults(writer, 2_101);
             return expected;
         });
@@ -296,6 +297,8 @@ class JdbcRunRepositoryTest {
         assertEquals(2_101, repository.resultCount(run.runId()));
         assertEquals(List.of(1024L, 2048L), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
         assertEquals("row-2048", repository.resultsAtOffset(run.runId(), 2048, 1).getFirst().rowId());
+        assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED,
+                repository.provenanceCaptureStatus(run.runId()));
     }
 
     @Test

@@ -41,6 +41,9 @@ final class RepositorySink implements RunSink {
         this.writer = writer;
         this.retainDetails = retainDetails;
         this.retainProvenance = retainDetails && writer.wantsProvenance();
+        if (retainProvenance) {
+            writer.beginProvenanceCapture();
+        }
     }
 
     @Override

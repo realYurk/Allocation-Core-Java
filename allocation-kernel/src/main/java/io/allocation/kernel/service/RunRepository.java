@@ -126,6 +126,10 @@ public interface RunRepository {
             return false;
         }
 
+        /** Called before execution starts with provenance retention, including empty runs. */
+        default void beginProvenanceCapture() {
+        }
+
         default void membership(RunSink.MembershipLine line) {
         }
 
