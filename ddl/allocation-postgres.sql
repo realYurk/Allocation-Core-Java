@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS allocation_line (
 CREATE INDEX IF NOT EXISTS idx_line_target_hash ON allocation_line USING hash (target_key);
 CREATE INDEX IF NOT EXISTS idx_line_pool_hash ON allocation_line USING hash (pool_key);
 CREATE INDEX IF NOT EXISTS idx_line_stage_rule ON allocation_line (run_id, stage_id, rule_id);
+CREATE INDEX IF NOT EXISTS idx_line_target_row ON allocation_line (run_id, target_row_id, seq);
 
 -- Terminal output rows; see the MySQL variant for why coordinate is one JSON key.
 CREATE TABLE IF NOT EXISTS allocation_result (

@@ -64,7 +64,7 @@ public final class JdbcRunRepository implements RunRepository {
     /** Stored as row offsets, so changing this interval still permits the positional fallback. */
     private static final int RESULT_ANCHOR_INTERVAL = 1_024;
 
-    private static final int MAX_PROVENANCE_PAGE_SIZE = 5_000;
+    private static final int MAX_AUDIT_PAGE_SIZE = 5_000;
     private static final String MEMBERSHIP = "M";
     private static final String LINEAGE = "L";
 
@@ -114,12 +114,15 @@ public final class JdbcRunRepository implements RunRepository {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private static final String SELECT_LINE_COLUMNS = """
-            SELECT stage_id, rule_id, pool_key, target_key, target_row_id, pool_amount, share_amount,
-                   weight, denominator, allocated_amount, settlement_order
-              FROM allocation_line
-             WHERE run_id = ?
-            """;
+    private static final String LEDGER_COLUMNS = """
+            stage_id, rule_id, pool_key, target_key, target_row_id, pool_amount, share_amount,
+            weight, denominator, allocated_amount, settlement_order""";
+
+    private static final String SELECT_LINE_COLUMNS = "SELECT " + LEDGER_COLUMNS
+            + "\n FROM allocation_line WHERE run_id = ?\n";
+
+    private static final String SELECT_LINE_BY_TARGET_ROW = "SELECT " + LEDGER_COLUMNS
+            + ", seq\n FROM allocation_line WHERE run_id = ? AND ";
 
     private static final String SELECT_LINE = SELECT_LINE_COLUMNS + " ORDER BY seq\n";
 
@@ -1056,7 +1059,7 @@ public final class JdbcRunRepository implements RunRepository {
 
     /** Reads capture status independently of whether a pool or child-row query matches any evidence. */
     public ProvenanceCaptureStatus provenanceCaptureStatus(String runId) {
-        requirePublishedProvenance(runId);
+        requirePublishedAuditRun(runId);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT 1 FROM allocation_provenance WHERE run_id = ? AND seq = 0 AND kind = 'C'")) {
@@ -1091,18 +1094,48 @@ public final class JdbcRunRepository implements RunRepository {
                         row.getString(3), row.getLong(6)));
     }
 
+    /** Decisions for the exact target row ID in a published run, ordered by ledger sequence. */
+    public ProvenancePage<RunSink.LedgerLine> ledgerForTargetRow(
+            String runId, String targetRowId, long afterSequence, int limit) {
+        Objects.requireNonNull(targetRowId);
+        validateAuditPage(afterSequence, limit);
+        requirePublishedAuditRun(runId);
+        try (Connection connection = dataSource.getConnection()) {
+            String database = connection.getMetaData().getDatabaseProductName();
+            String targetRowEquals = "SQLite".equals(database)
+                    ? "target_row_id COLLATE BINARY = ?" : "target_row_id = ?";
+            // Keep the indexed equality and apply any additional exact comparison before LIMIT.
+            String exact = switch (database) {
+                case "MySQL" -> " AND CAST(target_row_id AS BINARY) = CAST(? AS BINARY)";
+                case "PostgreSQL" -> " AND target_row_id COLLATE \"C\" = ?";
+                default -> "";
+            };
+            try (PreparedStatement statement = connection.prepareStatement(
+                    SELECT_LINE_BY_TARGET_ROW + targetRowEquals + " AND seq > ?" + exact + " ORDER BY seq LIMIT ?")) {
+                statement.setString(1, runId);
+                statement.setString(2, targetRowId);
+                statement.setLong(3, afterSequence);
+                int limitParameter = 4;
+                if (!exact.isEmpty()) {
+                    statement.setString(limitParameter++, targetRowId);
+                }
+                statement.setInt(limitParameter, limit + 1);
+                return readAuditPage(statement, 12, limit, JdbcRunRepository::readLedgerLine);
+            }
+        } catch (SQLException e) {
+            throw translate("read ledger by target row", e);
+        }
+    }
+
     @FunctionalInterface
-    private interface ProvenanceReader<T> {
+    private interface AuditRowReader<T> {
         T read(ResultSet row) throws SQLException;
     }
 
     private <T> ProvenancePage<T> provenancePage(String runId, String kind, String stage, String subject,
-                                                 long afterSequence, int limit, ProvenanceReader<T> read) {
-        if (afterSequence < 0 || limit < 1 || limit > MAX_PROVENANCE_PAGE_SIZE) {
-            throw new AllocationException(ErrorCode.RULE_INVALID,
-                    "provenance cursor must be nonnegative and limit must be 1.." + MAX_PROVENANCE_PAGE_SIZE);
-        }
-        requirePublishedProvenance(runId);
+                                                 long afterSequence, int limit, AuditRowReader<T> read) {
+        validateAuditPage(afterSequence, limit);
+        requirePublishedAuditRun(runId);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(SELECT_PROVENANCE + " ORDER BY seq LIMIT ?")) {
             statement.setString(1, runId);
@@ -1111,27 +1144,41 @@ public final class JdbcRunRepository implements RunRepository {
             statement.setString(4, subject);
             statement.setLong(5, afterSequence);
             statement.setInt(6, limit + 1);
-            try (ResultSet row = statement.executeQuery()) {
-                List<T> rows = new ArrayList<>();
-                long sequence = afterSequence;
-                while (row.next()) {
-                    if (!subject.equals(row.getString(3)) || (stage != null && !stage.equals(row.getString(2)))) {
-                        throw new AllocationException(ErrorCode.INTERNAL, "provenance subject mismatch for run " + runId);
-                    }
-                    if (rows.size() == limit) {
-                        return new ProvenancePage<>(rows, sequence);
-                    }
-                    rows.add(read.read(row));
-                    sequence = row.getLong(1);
+            return readAuditPage(statement, 1, limit, row -> {
+                if (!subject.equals(row.getString(3)) || (stage != null && !stage.equals(row.getString(2)))) {
+                    throw new AllocationException(ErrorCode.INTERNAL, "provenance subject mismatch for run " + runId);
                 }
-                return new ProvenancePage<>(rows, null);
-            }
+                return read.read(row);
+            });
         } catch (SQLException e) {
             throw translate("read source and lineage evidence", e);
         }
     }
 
-    private void requirePublishedProvenance(String runId) {
+    private static <T> ProvenancePage<T> readAuditPage(PreparedStatement statement, int sequenceColumn, int limit,
+                                                       AuditRowReader<T> read) throws SQLException {
+        try (ResultSet row = statement.executeQuery()) {
+            List<T> rows = new ArrayList<>();
+            long sequence = 0;
+            while (row.next()) {
+                if (rows.size() == limit) {
+                    return new ProvenancePage<>(rows, sequence);
+                }
+                rows.add(read.read(row));
+                sequence = row.getLong(sequenceColumn);
+            }
+            return new ProvenancePage<>(rows, null);
+        }
+    }
+
+    private static void validateAuditPage(long afterSequence, int limit) {
+        if (afterSequence < 0 || limit < 1 || limit > MAX_AUDIT_PAGE_SIZE) {
+            throw new AllocationException(ErrorCode.RULE_INVALID,
+                    "audit cursor must be nonnegative and limit must be 1.." + MAX_AUDIT_PAGE_SIZE);
+        }
+    }
+
+    private void requirePublishedAuditRun(String runId) {
         RunRecord run = find(runId).orElseThrow(() ->
                 new AllocationException(ErrorCode.RUN_NOT_FOUND, "run not found: " + runId));
         if (run.status() != Status.PUBLISHED) {
@@ -1149,11 +1196,15 @@ public final class JdbcRunRepository implements RunRepository {
     private static void readLines(PreparedStatement statement, List<RunSink.LedgerLine> into) throws SQLException {
         try (ResultSet rs = statement.executeQuery()) {
             while (rs.next()) {
-                into.add(new RunSink.LedgerLine(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getLong(6), rs.getLong(7), rs.getLong(8),
-                        rs.getLong(9), rs.getLong(10), rs.getInt(11)));
+                into.add(readLedgerLine(rs));
             }
         }
+    }
+
+    private static RunSink.LedgerLine readLedgerLine(ResultSet row) throws SQLException {
+        return new RunSink.LedgerLine(row.getString(1), row.getString(2), row.getString(3),
+                row.getString(4), row.getString(5), row.getLong(6), row.getLong(7), row.getLong(8),
+                row.getLong(9), row.getLong(10), row.getInt(11));
     }
 
     @Override

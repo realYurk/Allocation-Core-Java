@@ -38,6 +38,11 @@ class JdbcProvenanceTest {
         assertCleanup(SchemaFixture.freshDatabase(directory));
     }
 
+    @Test
+    void pagesLedgerDecisionsByExactTargetRow(@TempDir Path directory) throws IOException, SQLException {
+        assertTargetRowLedgerPaging(SchemaFixture.freshDatabase(directory));
+    }
+
     static void assertGoldenTrace(DataSource database, Path work) throws IOException {
         var repository = new JdbcRunRepository(database, () -> "provenance-acme", true);
         var reader = new JdbcRunRepository(database, () -> "provenance-acme");
@@ -57,8 +62,16 @@ class JdbcProvenanceTest {
             assertEquals(new JdbcRunRepository.ProvenancePage<>(edges, null),
                     reader.lineageForChild(run.runId(), child, 0, 1));
 
-            var decision = reader.lines(run.runId()).stream()
-                    .filter(line -> line.targetRowId().equals(edges.getFirst().parentRowId())).findFirst().orElseThrow();
+            String parent = edges.getFirst().parentRowId();
+            var decisions = reader.ledgerForTargetRow(run.runId(), parent, 0, 1);
+            assertEquals(1, decisions.rows().size());
+            assertNull(decisions.nextSequence());
+            var decision = decisions.rows().getFirst();
+            var expectedDecision = goldenRows("ledger.csv").stream().filter(row -> parent.equals(row.get(4)))
+                    .findFirst().orElseThrow();
+            assertEquals(expectedDecision.subList(0, 5), List.of(decision.stage(), decision.rule(), decision.pool(),
+                    decision.target(), decision.targetRowId()));
+            assertEquals(Decimal.parseScaled(expectedDecision.get(9), 2), decision.allocatedAmount());
             var sources = goldenRows("source_to_pool.csv").stream()
                     .filter(row -> decision.stage().equals(row.get(0)) && decision.pool().equals(row.get(1)))
                     .map(row -> new RunSink.MembershipLine(row.get(0), row.get(1), row.get(2),
@@ -81,6 +94,7 @@ class JdbcProvenanceTest {
                     .idempotencyKey("merge-audit").build());
             assertTrue(replay.idempotentReplay());
             assertEquals(run.runId(), replay.runId());
+            assertEquals(decisions, reader.ledgerForTargetRow(run.runId(), parent, 0, 1));
             assertEquals(first, reader.membershipsForPool(run.runId(), decision.stage(), decision.pool(), 0, 1));
 
             var withoutDetails = template.submit(RunCommand.builder().ruleCode("rule")
@@ -92,6 +106,44 @@ class JdbcProvenanceTest {
             assertTrue(reader.membershipsForPool(withoutDetails.runId(), decision.stage(), decision.pool(), 0, 1)
                     .rows().isEmpty());
         }
+    }
+
+    static void assertTargetRowLedgerPaging(DataSource database) {
+        var repository = new JdbcRunRepository(database, () -> "ledger-audit");
+        var run = RunRecoveryTest.recoveryRecord(RunIds.next(), 1);
+        String runId = run.runId();
+        String target = "Résumé";
+        var first = ledgerDecision(target, 1);
+        var last = ledgerDecision(target, 2);
+        var trailingSpace = ledgerDecision(target + " ", 1);
+        repository.insert(run);
+        repository.saveLines(runId, List.of(first, ledgerDecision("résumé", 1), ledgerDecision("Resume", 1),
+                trailingSpace, ledgerDecision("unrelated", 1), last, trailingSpace));
+        assertEquals(ErrorCode.RESULT_NOT_PUBLISHED, assertThrows(AllocationException.class,
+                () -> repository.ledgerForTargetRow(runId, target, 0, 1)).code());
+        repository.update(run.published(1, 1, 0, 0, 2));
+
+        var page = repository.ledgerForTargetRow(runId, target, 0, 1);
+        assertEquals(new JdbcRunRepository.ProvenancePage<>(List.of(first), 1L), page);
+        assertEquals(new JdbcRunRepository.ProvenancePage<>(List.of(last), null),
+                repository.ledgerForTargetRow(runId, target, page.nextSequence(), 1));
+        assertEquals(List.of(trailingSpace, trailingSpace), repository.ledgerForTargetRow(runId, target + " ", 0, 2)
+                .rows());
+        assertEquals(new JdbcRunRepository.ProvenancePage<>(List.of(), null),
+                repository.ledgerForTargetRow(runId, target, 6, 1));
+        assertEquals(ErrorCode.RULE_INVALID, assertThrows(AllocationException.class,
+                () -> repository.ledgerForTargetRow(runId, target, -1, 1)).code());
+        assertEquals(ErrorCode.RULE_INVALID, assertThrows(AllocationException.class,
+                () -> repository.ledgerForTargetRow(runId, target, 0, 5_001)).code());
+
+        var otherTenant = new JdbcRunRepository(database, () -> "ledger-other");
+        assertEquals(ErrorCode.RUN_NOT_FOUND, assertThrows(AllocationException.class,
+                () -> otherTenant.ledgerForTargetRow(runId, target, 0, 1)).code());
+    }
+
+    private static RunSink.LedgerLine ledgerDecision(String targetRowId, int settlementOrder) {
+        return new RunSink.LedgerLine("stage", "rule", "pool", "target", targetRowId, 1, 1, 1, 1, 1,
+                settlementOrder);
     }
 
     static void assertCleanup(DataSource database) throws SQLException {

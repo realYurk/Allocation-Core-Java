@@ -108,6 +108,11 @@ class JdbcMySqlTest {
     }
 
     @Test
+    void pagesLedgerDecisionsByExactTargetRow() {
+        JdbcProvenanceTest.assertTargetRowLedgerPaging(dataSource);
+    }
+
+    @Test
     void runTableKeepsEveryColumnThroughMySQL() {
         RunRepository.RunRecord record = new RunRepository.RunRecord(
                 "mysql01", "rule-α", "sha-rule", "{\"precision\":2}", "idem-1", "sha-request", 2,

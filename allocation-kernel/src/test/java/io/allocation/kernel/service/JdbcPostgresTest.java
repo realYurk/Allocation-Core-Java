@@ -80,6 +80,11 @@ class JdbcPostgresTest {
     }
 
     @Test
+    void pagesLedgerDecisionsByExactTargetRow() {
+        JdbcProvenanceTest.assertTargetRowLedgerPaging(dataSource);
+    }
+
+    @Test
     void storesLongProvenanceSubjectsAndRecoversUnpublishedRows() throws SQLException {
         JdbcProvenanceTest.assertCleanup(dataSource);
     }

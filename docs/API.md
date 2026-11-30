@@ -401,6 +401,8 @@ MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3
 
 本次升级还需要 [MySQL 来源证据迁移](../ddl/migrations/006-mysql-provenance.sql) 或 [PostgreSQL／SQLite 来源证据迁移](../ddl/migrations/006-jdbc-provenance.sql)。按数据库类型选择一个脚本。它创建空的 `allocation_provenance`，历史运行无需回填。
 
+在已有库上启用按目标行查询账本的索引时，执行 [MySQL 007 迁移](../ddl/migrations/007-mysql-ledger-target-row.sql) 或 [PostgreSQL／SQLite 007 迁移](../ddl/migrations/007-jdbc-ledger-target-row.sql)。索引覆盖已有账本行，MySQL 脚本执行一次。
+
 `allocation_run`、`allocation_pool`、`allocation_line`、`allocation_result` 和 `allocation_provenance` 保存分摊证据，`allocation_result_anchor` 保存分页定位点。
 对账结果通过 `ReconcileOutcome` 返回，`summary.json` 和 `differences.csv` 可用于离线核验及归档。
 
@@ -480,8 +482,8 @@ Java 内存输入、REST `memory` 输入和 `AmountSource.Custom` 的摘要使�
 Spring Boot 通过 `allocation.retain-provenance=true` 启用。直接使用 Java 时，可构造 `new JdbcRunRepository(dataSource, tenantProvider, true)`。默认关闭。提交运行还需保留结果明细。
 
 - 用结果行的 `rowId` 调用 `lineageForChild(runId, childRowId, afterSequence, limit)`，读取 MERGE、COALESCE 等已记录边的父行。
-- 用父行 ID 查到对应账本的 `targetRowId`，再把该决策的阶段和池传给 `membershipsForPool(runId, stageId, poolKey, afterSequence, limit)`，读取入池的来源行 ID 和金额。
-- 两个 Java 方法按证据顺序分页。首批传 `afterSequence=0`，随后传返回的 `nextSequence`，值为 `null` 时已到末尾。每页 1 至 5,000 条。金额单位取该运行的精度。
+- 用父行 ID 调用 `ledgerForTargetRow(runId, parentRowId, afterSequence, limit)`，直接读取目标行 ID 精确匹配的账本决策。再把决策的阶段和池传给 `membershipsForPool(runId, stageId, poolKey, afterSequence, limit)`，读取入池的来源行 ID 和金额。
+- 三个 Java 方法分别按各自的证据顺序分页。首批传 `afterSequence=0`，随后传返回的 `nextSequence`，值为 `null` 时已到末尾。每页 1 至 5,000 条。金额单位取该运行的精度。
 
 查询沿用发布状态和租户可见性校验。关闭采集后仍可查询此前保存的证据。
 
