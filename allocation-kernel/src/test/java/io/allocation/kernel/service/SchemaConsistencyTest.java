@@ -40,7 +40,8 @@ class SchemaConsistencyTest {
 
         Set<String> expected = new TreeSet<>(schemas.get(DIALECTS.get(0)).keySet());
         assertTrue(expected.containsAll(List.of("allocation_run", "allocation_pool",
-                "allocation_line", "allocation_result", "allocation_result_anchor")), "the engine's tables: " + expected);
+                "allocation_line", "allocation_provenance", "allocation_result", "allocation_result_anchor")),
+                "the engine's tables: " + expected);
 
         for (Path dialect : DIALECTS) {
             assertEquals(expected, new TreeSet<>(schemas.get(dialect).keySet()),

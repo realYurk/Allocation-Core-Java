@@ -5,8 +5,10 @@ import io.allocation.kernel.Engine;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.exec.RunSink;
+import io.allocation.kernel.io.Digests;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -61,6 +63,10 @@ public final class JdbcRunRepository implements RunRepository {
 
     /** Stored as row offsets, so changing this interval still permits the positional fallback. */
     private static final int RESULT_ANCHOR_INTERVAL = 1_024;
+
+    private static final int MAX_PROVENANCE_PAGE_SIZE = 5_000;
+    private static final String MEMBERSHIP = "M";
+    private static final String LINEAGE = "L";
 
     private static final String INSERT_RUN = """
             INSERT INTO allocation_run (run_id, tenant_id, rule_code, rule_sha256, rule_json,
@@ -135,6 +141,18 @@ public final class JdbcRunRepository implements RunRepository {
             INSERT INTO allocation_result_anchor (run_id, row_offset, seq) VALUES (?, ?, ?)
             """;
 
+    private static final String INSERT_PROVENANCE = """
+            INSERT INTO allocation_provenance
+                   (run_id, seq, kind, stage_id, subject_key, subject_sha256, event_code, parent_row_id, amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String SELECT_PROVENANCE = """
+            SELECT seq, stage_id, subject_key, event_code, parent_row_id, amount
+              FROM allocation_provenance
+             WHERE run_id = ? AND kind = ? AND subject_sha256 = ? AND subject_key = ? AND seq > ?
+            """;
+
     private static final String SELECT_RESULT = """
             SELECT stage_id, row_id, coordinate, amount, seq
               FROM allocation_result
@@ -180,6 +198,7 @@ public final class JdbcRunRepository implements RunRepository {
     private final DataSource dataSource;
     private final String engineVersion;
     private final TenantProvider tenants;
+    private final boolean retainProvenance;
 
     public JdbcRunRepository(DataSource dataSource) {
         this(dataSource, Engine.VERSION);
@@ -197,14 +216,25 @@ public final class JdbcRunRepository implements RunRepository {
         this(dataSource, Engine.VERSION, tenants);
     }
 
+    /** Creates a repository with optional source and row lineage evidence for new runs. */
+    public JdbcRunRepository(DataSource dataSource, TenantProvider tenants, boolean retainProvenance) {
+        this(dataSource, Engine.VERSION, tenants, retainProvenance);
+    }
+
     /**
      * @param tenants the caller's tenant, consulted when a run is written and when one is looked up;
      *                {@link TenantProvider#none()} keeps the repository single-tenant
      */
     public JdbcRunRepository(DataSource dataSource, String engineVersion, TenantProvider tenants) {
+        this(dataSource, engineVersion, tenants, false);
+    }
+
+    private JdbcRunRepository(DataSource dataSource, String engineVersion, TenantProvider tenants,
+                              boolean retainProvenance) {
         this.dataSource = dataSource;
         this.engineVersion = engineVersion;
         this.tenants = tenants == null ? TenantProvider.none() : tenants;
+        this.retainProvenance = retainProvenance;
     }
 
     /**
@@ -313,7 +343,9 @@ public final class JdbcRunRepository implements RunRepository {
         private final boolean publishing;
         private final boolean preloaded;
         private PreparedStatement anchors;
+        private PreparedStatement provenance;
         private long seq;
+        private long provenanceSequence;
         private long resultRows;
         private int pendingResults;
         private int pending;
@@ -401,6 +433,47 @@ public final class JdbcRunRepository implements RunRepository {
             }
         }
 
+        @Override
+        public boolean wantsProvenance() {
+            return retainProvenance;
+        }
+
+        @Override
+        public void membership(RunSink.MembershipLine line) {
+            writeProvenance(MEMBERSHIP, line.stage(), line.pool(), null, line.upstreamRowId(), line.inputAmount());
+        }
+
+        @Override
+        public void lineage(RunSink.LineageLine line) {
+            writeProvenance(LINEAGE, line.stage(), line.childRowId(), line.event(), line.parentRowId(),
+                    line.parentAmount());
+        }
+
+        private void writeProvenance(String kind, String stage, String subject, String event, String parentRow,
+                                     long amount) {
+            if (!wantsProvenance()) {
+                return;
+            }
+            try {
+                if (provenance == null) {
+                    provenance = connection.prepareStatement(INSERT_PROVENANCE);
+                }
+                provenance.setString(1, runId);
+                provenance.setLong(2, ++provenanceSequence);
+                provenance.setString(3, kind);
+                provenance.setString(4, stage);
+                provenance.setString(5, subject);
+                provenance.setString(6, provenanceHash(MEMBERSHIP.equals(kind) ? stage : null, subject));
+                provenance.setString(7, event);
+                provenance.setString(8, parentRow);
+                provenance.setLong(9, amount);
+                provenance.addBatch();
+                count();
+            } catch (SQLException e) {
+                throw recordWriteFailure("write source and lineage evidence", e);
+            }
+        }
+
         private AllocationException recordWriteFailure(String operation, SQLException e) {
             if (writeFailure == null) {
                 writeFailure = translate(operation, e);
@@ -434,6 +507,9 @@ public final class JdbcRunRepository implements RunRepository {
             }
             if (anchors != null) {
                 anchors.executeBatch();
+            }
+            if (provenance != null) {
+                provenance.executeBatch();
             }
             if (!publishing && pendingResults > 0) {
                 invalidateResultIndex(connection, runId);
@@ -491,7 +567,7 @@ public final class JdbcRunRepository implements RunRepository {
                     discardEvidence(runId, cleanupConnection);
                 }
             } finally {
-                closeQuietly(anchors, resultStatement, lineStatement, poolStatement, connection);
+                closeQuietly(provenance, anchors, resultStatement, lineStatement, poolStatement, connection);
             }
         }
     }
@@ -530,7 +606,8 @@ public final class JdbcRunRepository implements RunRepository {
     private static void deleteUnpublishedEvidence(Connection connection, String runId) throws SQLException {
         // A failed commit call can mean the server committed and only its reply was lost.
         String unpublished = " AND NOT EXISTS (SELECT 1 FROM allocation_run WHERE run_id = ? AND status = 'PUBLISHED')";
-        for (String table : List.of("allocation_result_anchor", "allocation_result", "allocation_line", "allocation_pool")) {
+        for (String table : List.of("allocation_provenance", "allocation_result_anchor", "allocation_result",
+                "allocation_line", "allocation_pool")) {
             try (PreparedStatement statement = connection.prepareStatement(
                     "DELETE FROM " + table + " WHERE run_id = ?" + unpublished)) {
                 statement.setString(1, runId);
@@ -917,6 +994,79 @@ public final class JdbcRunRepository implements RunRepository {
         } catch (SQLException e) {
             throw translate("read ledger evidence for a pool", e);
         }
+    }
+
+    /** One ordered page of audit rows. Pass zero initially and use the next sequence for later pages. */
+    public record ProvenancePage<T>(List<T> rows, Long nextSequence) {
+        public ProvenancePage {
+            rows = List.copyOf(rows);
+        }
+    }
+
+    /** Source rows that entered a pool in the given stage of a published run. */
+    public ProvenancePage<RunSink.MembershipLine> membershipsForPool(
+            String runId, String stageId, String poolKey, long afterSequence, int limit) {
+        return provenancePage(runId, MEMBERSHIP, Objects.requireNonNull(stageId), poolKey, afterSequence, limit,
+                row -> new RunSink.MembershipLine(row.getString(2), row.getString(3), row.getString(5), row.getLong(6)));
+    }
+
+    /** Recorded lineage edges that enter a child row in a published run. */
+    public ProvenancePage<RunSink.LineageLine> lineageForChild(
+            String runId, String childRowId, long afterSequence, int limit) {
+        return provenancePage(runId, LINEAGE, null, childRowId, afterSequence, limit,
+                row -> new RunSink.LineageLine(row.getString(2), row.getString(4), row.getString(5),
+                        row.getString(3), row.getLong(6)));
+    }
+
+    @FunctionalInterface
+    private interface ProvenanceReader<T> {
+        T read(ResultSet row) throws SQLException;
+    }
+
+    private <T> ProvenancePage<T> provenancePage(String runId, String kind, String stage, String subject,
+                                                 long afterSequence, int limit, ProvenanceReader<T> read) {
+        if (afterSequence < 0 || limit < 1 || limit > MAX_PROVENANCE_PAGE_SIZE) {
+            throw new AllocationException(ErrorCode.RULE_INVALID,
+                    "provenance cursor must be nonnegative and limit must be 1.." + MAX_PROVENANCE_PAGE_SIZE);
+        }
+        RunRecord run = find(runId).orElseThrow(() ->
+                new AllocationException(ErrorCode.RUN_NOT_FOUND, "run not found: " + runId));
+        if (run.status() != Status.PUBLISHED) {
+            throw new AllocationException(ErrorCode.RESULT_NOT_PUBLISHED, "run is not published: " + runId);
+        }
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(SELECT_PROVENANCE + " ORDER BY seq LIMIT ?")) {
+            statement.setString(1, runId);
+            statement.setString(2, kind);
+            statement.setString(3, provenanceHash(stage, subject));
+            statement.setString(4, subject);
+            statement.setLong(5, afterSequence);
+            statement.setInt(6, limit + 1);
+            try (ResultSet row = statement.executeQuery()) {
+                List<T> rows = new ArrayList<>();
+                long sequence = afterSequence;
+                while (row.next()) {
+                    if (!subject.equals(row.getString(3)) || (stage != null && !stage.equals(row.getString(2)))) {
+                        throw new AllocationException(ErrorCode.INTERNAL, "provenance subject mismatch for run " + runId);
+                    }
+                    if (rows.size() == limit) {
+                        return new ProvenancePage<>(rows, sequence);
+                    }
+                    rows.add(read.read(row));
+                    sequence = row.getLong(1);
+                }
+                return new ProvenancePage<>(rows, null);
+            }
+        } catch (SQLException e) {
+            throw translate("read source and lineage evidence", e);
+        }
+    }
+
+    private static String provenanceHash(String stage, String subject) {
+        Objects.requireNonNull(subject);
+        // A length prefix keeps stage/pool identity unambiguous. The full value is stored separately.
+        String identity = stage == null ? subject : stage.length() + ":" + stage + subject;
+        return Digests.sha256Hex(identity.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void readLines(PreparedStatement statement, List<RunSink.LedgerLine> into) throws SQLException {

@@ -64,7 +64,7 @@ class SchemaTest {
             }
         }
 
-        assertEquals(List.of("allocation_line", "allocation_pool", "allocation_result",
+        assertEquals(List.of("allocation_line", "allocation_pool", "allocation_provenance", "allocation_result",
                 "allocation_result_anchor", "allocation_run"), tables);
     }
 

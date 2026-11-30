@@ -399,7 +399,9 @@ MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3
 
 已有库升级前，按数据库应用 [MySQL 分页定位迁移](../ddl/migrations/005-mysql-result-anchors.sql) 或 [PostgreSQL／SQLite 分页定位迁移](../ddl/migrations/005-jdbc-result-anchors.sql)。迁移只创建空的定位表，历史记录无需回填。
 
-`allocation_run`、`allocation_pool`、`allocation_line` 和 `allocation_result` 保存分摊证据，`allocation_result_anchor` 保存分页定位点。
+本次升级还需要 [MySQL 来源证据迁移](../ddl/migrations/006-mysql-provenance.sql) 或 [PostgreSQL／SQLite 来源证据迁移](../ddl/migrations/006-jdbc-provenance.sql)。按数据库类型选择一个脚本。它创建空的 `allocation_provenance`，历史运行无需回填。
+
+`allocation_run`、`allocation_pool`、`allocation_line`、`allocation_result` 和 `allocation_provenance` 保存分摊证据，`allocation_result_anchor` 保存分页定位点。
 对账结果通过 `ReconcileOutcome` 返回，`summary.json` 和 `differences.csv` 可用于离线核验及归档。
 
 `allocation_result` 存的是最终答案（一条终端输出行），`allocation_line` 存的是它怎么来的
@@ -439,7 +441,7 @@ D-035：一个 run 必须能用自己执行时的那份规则来解释自己的�
 
 **租户**：`allocation_run.tenant_id` 默认 `''`，单租户部署下永远是这个值，唯一键因此退化回
 "`idempotency_key` 唯一"，与从前逐字相同——同一份 SQL 在两种部署下都跑，没有"多租户模式"开关。子表
-（`allocation_pool` / `allocation_line` / `allocation_result` / `allocation_result_anchor`）**没有** `tenant_id`：
+（`allocation_pool` / `allocation_line` / `allocation_result` / `allocation_provenance` / `allocation_result_anchor`）**没有** `tenant_id`：
 `run_id` 是全局主键，这些行只能经由一个 run 到达，而租户在 run 上已经判过了。需要"按租户列出 run"的
 宿主，自己加一个 `(tenant_id, create_time)` 索引——组件从不发这条查询。
 
@@ -473,6 +475,16 @@ Java 内存输入、REST `memory` 输入和 `AmountSource.Custom` 的摘要使�
 **关闭**调用 `DefaultAllocationTemplate.close()` 后停止接收新运行，已派发的任务继续运行。拥有数据源的宿主
 应保持数据源可用，直到已派发任务结束。已登记但因关闭未能派发的运行保留终态供查询。
 
+### JDBC 来源和血缘
+
+Spring Boot 通过 `allocation.retain-provenance=true` 启用。直接使用 Java 时，可构造 `new JdbcRunRepository(dataSource, tenantProvider, true)`。默认关闭。提交运行还需保留结果明细。
+
+- 用结果行的 `rowId` 调用 `lineageForChild(runId, childRowId, afterSequence, limit)`，读取 MERGE、COALESCE 等已记录边的父行。
+- 用父行 ID 查到对应账本的 `targetRowId`，再把该决策的阶段和池传给 `membershipsForPool(runId, stageId, poolKey, afterSequence, limit)`，读取入池的来源行 ID 和金额。
+- 两个 Java 方法按证据顺序分页。首批传 `afterSequence=0`，随后传返回的 `nextSequence`，值为 `null` 时已到末尾。每页 1 至 5,000 条。金额单位取该运行的精度。
+
+查询沿用发布状态和租户可见性校验。关闭采集后仍可查询此前保存的证据。空页表示没有匹配的已保存证据，历史运行和采集关闭的运行也可能返回空页。
+
 ## 5. 配置项
 
 **已实现（`AllocationProperties`，前缀 `allocation`，全部有默认值）**：
@@ -482,6 +494,7 @@ allocation:
   working-directory: allocation-data   # run 的证据目录（staging + 原子改名发布）
   rules-directory: allocation-rules    # <ruleCode>.json 所在目录
   storage: auto                       # auto, jdbc 或 memory
+  retain-provenance: false            # JDBC 可选。新运行保留明细时存来源和血缘
   # data-source-bean-name: allocationDataSource
   workers: 1                           # 默认池级并行度；单次运行可覆盖
   max-rows-in-memory: 250000           # 阶段缓冲区溢写阈值，决定峰值堆

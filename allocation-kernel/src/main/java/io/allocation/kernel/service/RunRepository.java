@@ -121,6 +121,17 @@ public interface RunRepository {
 
         void result(RunSink.ResultLine line);
 
+        /** Whether this writer retains source-to-pool and row lineage evidence. */
+        default boolean wantsProvenance() {
+            return false;
+        }
+
+        default void membership(RunSink.MembershipLine line) {
+        }
+
+        default void lineage(RunSink.LineageLine line) {
+        }
+
         /** Makes everything written so far durable. Call exactly once, before the run is published. */
         void commit();
 

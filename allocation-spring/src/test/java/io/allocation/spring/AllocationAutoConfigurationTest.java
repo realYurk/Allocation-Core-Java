@@ -107,6 +107,15 @@ class AllocationAutoConfigurationTest {
         assertSame(selected, ReflectionTestUtils.getField(repository, "dataSource"));
     }
 
+    @Test
+    void provenanceOptInIsPassedToJdbcAndRequiresADataSource() {
+        var enabled = runner.withPropertyValues("allocation.retain-provenance=true");
+        enabled.run(context -> assertTrue(context.getStartupFailure().getMessage().contains("requires a DataSource")));
+        enabled.withBean(DataSource.class, AllocationAutoConfigurationTest::dataSourceStub).run(context ->
+                assertEquals(true, ReflectionTestUtils.getField(context.getBean(RunRepository.class),
+                        "retainProvenance")));
+    }
+
     private static DataSource dataSourceStub() {
         return mock(DataSource.class, withSettings().mockMaker(MockMakers.PROXY));
     }

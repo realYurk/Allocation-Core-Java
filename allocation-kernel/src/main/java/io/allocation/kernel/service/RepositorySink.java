@@ -27,6 +27,7 @@ final class RepositorySink implements RunSink {
 
     private final RunRepository.EvidenceWriter writer;
     private final boolean retainDetails;
+    private final boolean retainProvenance;
 
     private long resultRows;
     private long poolRows;
@@ -39,6 +40,7 @@ final class RepositorySink implements RunSink {
     RepositorySink(RunRepository.EvidenceWriter writer, boolean retainDetails) {
         this.writer = writer;
         this.retainDetails = retainDetails;
+        this.retainProvenance = retainDetails && writer.wantsProvenance();
     }
 
     @Override
@@ -64,8 +66,9 @@ final class RepositorySink implements RunSink {
 
     @Override
     public void membership(MembershipLine line) {
-        // The source-to-pool map is an artefact for a person reading files; it is not queried by the
-        // service and not part of the audit spine, so it does not cost a row here.
+        if (retainProvenance) {
+            writer.membership(line);
+        }
     }
 
     @Override
@@ -78,7 +81,9 @@ final class RepositorySink implements RunSink {
 
     @Override
     public void lineage(LineageLine line) {
-        // Same reasoning as membership: useful in the file archive, not persisted per row.
+        if (retainProvenance) {
+            writer.lineage(line);
+        }
     }
 
     /** Number of terminal result rows produced. */

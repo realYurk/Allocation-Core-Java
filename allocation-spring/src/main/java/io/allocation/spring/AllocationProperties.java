@@ -24,6 +24,9 @@ public class AllocationProperties {
 
     private Storage storage = Storage.AUTO;
 
+    /** Retain source-to-pool and row lineage evidence for new JDBC runs that retain result details. */
+    private boolean retainProvenance;
+
     /** Optional bean name when the host has multiple data sources. */
     private String dataSourceBeanName;
 
@@ -85,6 +88,14 @@ public class AllocationProperties {
 
     public void setStorage(Storage storage) {
         this.storage = storage;
+    }
+
+    public boolean isRetainProvenance() {
+        return retainProvenance;
+    }
+
+    public void setRetainProvenance(boolean retainProvenance) {
+        this.retainProvenance = retainProvenance;
     }
 
     public String getDataSourceBeanName() {

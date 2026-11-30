@@ -101,3 +101,17 @@ CREATE TABLE IF NOT EXISTS allocation_result_anchor (
   seq        INTEGER NOT NULL,
   PRIMARY KEY (run_id, row_offset)
 );
+
+CREATE TABLE IF NOT EXISTS allocation_provenance (
+  run_id         TEXT    NOT NULL REFERENCES allocation_run (run_id) ON DELETE CASCADE,
+  seq            INTEGER NOT NULL,
+  kind           TEXT    NOT NULL,
+  stage_id       TEXT    NOT NULL,
+  subject_key    TEXT    NOT NULL,
+  subject_sha256 TEXT    NOT NULL,
+  event_code     TEXT,
+  parent_row_id  TEXT    NOT NULL,
+  amount         INTEGER NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_provenance_subject ON allocation_provenance (run_id, kind, subject_sha256, seq);

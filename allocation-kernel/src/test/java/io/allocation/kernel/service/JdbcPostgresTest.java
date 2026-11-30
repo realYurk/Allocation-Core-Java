@@ -75,6 +75,16 @@ class JdbcPostgresTest {
     }
 
     @Test
+    void readsFrozenSourceAndLineageEvidence() throws IOException {
+        JdbcProvenanceTest.assertGoldenTrace(dataSource, directory);
+    }
+
+    @Test
+    void storesLongProvenanceSubjectsAndRecoversUnpublishedRows() throws SQLException {
+        JdbcProvenanceTest.assertCleanup(dataSource);
+    }
+
+    @Test
     void keepsDistinctTenantAndIdempotencyKeysDistinct() {
         JdbcRunRepository first = new JdbcRunRepository(dataSource, () -> "Tenant-é");
         JdbcRunRepository second = new JdbcRunRepository(dataSource, () -> "tenant-é");

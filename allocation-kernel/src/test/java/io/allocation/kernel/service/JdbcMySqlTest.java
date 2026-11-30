@@ -95,11 +95,16 @@ class JdbcMySqlTest {
                 while (rs.next()) {
                     tables.add(rs.getString(1));
                 }
-                assertEquals(List.of("allocation_line", "allocation_pool", "allocation_result",
+                assertEquals(List.of("allocation_line", "allocation_pool", "allocation_provenance", "allocation_result",
                                 "allocation_result_anchor", "allocation_run"),
                         tables);
             }
         }
+    }
+
+    @Test
+    void readsFrozenSourceAndLineageEvidence(@TempDir Path folder) throws IOException {
+        JdbcProvenanceTest.assertGoldenTrace(dataSource, folder);
     }
 
     @Test

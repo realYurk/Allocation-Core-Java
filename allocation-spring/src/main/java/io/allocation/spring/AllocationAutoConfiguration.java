@@ -72,6 +72,9 @@ public class AllocationAutoConfiguration {
         String beanName = properties.getDataSourceBeanName();
         boolean named = beanName != null && !beanName.isBlank();
         if (properties.getStorage() == AllocationProperties.Storage.MEMORY) {
+            if (properties.isRetainProvenance()) {
+                throw new IllegalStateException("allocation.retain-provenance requires JDBC storage");
+            }
             if (named) {
                 throw new IllegalStateException("allocation.data-source-bean-name requires AUTO or JDBC storage");
             }
@@ -88,8 +91,11 @@ public class AllocationAutoConfiguration {
         if (dataSource == null && properties.getStorage() == AllocationProperties.Storage.JDBC) {
             throw new IllegalStateException("allocation.storage=JDBC requires a DataSource bean");
         }
+        if (dataSource == null && properties.isRetainProvenance()) {
+            throw new IllegalStateException("allocation.retain-provenance requires a DataSource bean");
+        }
         return dataSource == null ? new InMemoryRunRepository(tenant)
-                : new JdbcRunRepository(dataSource, tenant);
+                : new JdbcRunRepository(dataSource, tenant, properties.isRetainProvenance());
     }
 
     /** Rule documents, read from {@code allocation.rules-directory}. */
