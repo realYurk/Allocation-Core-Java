@@ -47,13 +47,23 @@ public final class JdbcPublicationBench {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 3 || (!args[0].equals("mysql") && !args[0].equals("postgres"))) {
-            throw new IllegalArgumentException("usage: JdbcPublicationBench <mysql|postgres> <result-rows> <repeats>");
+        if (args.length < 3 || args.length > 4 || (!args[0].equals("mysql") && !args[0].equals("postgres"))) {
+            throw new IllegalArgumentException(
+                    "usage: JdbcPublicationBench <mysql|postgres> <result-rows> <repeats> [both|default|rewrite]");
         }
         int rows = Integer.parseInt(args[1]);
         int repeats = Integer.parseInt(args[2]);
         if (rows < 2_000 || repeats < 1) {
             throw new IllegalArgumentException("result-rows must be at least 2000 and repeats must be positive");
+        }
+        String mode = args.length == 4 ? args[3] : "both";
+        String[] modes;
+        if (mode.equals("both")) {
+            modes = new String[]{"default", "rewrite"};
+        } else if (mode.equals("default") || mode.equals("rewrite")) {
+            modes = new String[]{mode};
+        } else {
+            throw new IllegalArgumentException("mode must be both, default or rewrite");
         }
 
         boolean mysql = args[0].equals("mysql");
@@ -74,9 +84,12 @@ public final class JdbcPublicationBench {
             String scope = mysql ? "DATABASE " : "SCHEMA ";
             statement.execute("CREATE " + scope + schema);
             try {
-                DataSource[] sources = {dataSource(mysql, url, schema, false), dataSource(mysql, url, schema, true)};
+                DataSource[] sources = new DataSource[modes.length];
+                for (int i = 0; i < modes.length; i++) {
+                    sources[i] = dataSource(mysql, url, schema, modes[i].equals("rewrite"));
+                }
                 applySchema(sources[0], ddl);
-                benchmark(sources, rows, repeats);
+                benchmark(sources, modes, rows, repeats);
             } finally {
                 statement.execute("DROP " + scope + schema + (mysql ? "" : " CASCADE"));
             }
@@ -141,12 +154,12 @@ public final class JdbcPublicationBench {
         }
     }
 
-    private static void benchmark(DataSource[] sources, int rows, int repeats) throws SQLException {
-        String[] modes = {"default", "rewrite"};
+    private static void benchmark(DataSource[] sources, String[] modes, int rows, int repeats) throws SQLException {
+        List<List<Timing>> timings = new ArrayList<>(sources.length);
         for (int mode = 0; mode < sources.length; mode++) {
+            timings.add(new ArrayList<>(repeats));
             measure(sources[mode], "warmup-" + mode, 2_051);
         }
-        List<List<Timing>> timings = Arrays.asList(new ArrayList<>(repeats), new ArrayList<>(repeats));
         for (int sample = 0; sample < repeats; sample++) {
             for (int index = 0; index < sources.length; index++) {
                 int mode = sample % 2 == 0 ? index : sources.length - 1 - index;

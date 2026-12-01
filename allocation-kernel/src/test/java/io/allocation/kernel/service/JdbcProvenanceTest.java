@@ -7,6 +7,8 @@ import io.allocation.kernel.io.CsvReader;
 import io.allocation.kernel.money.Decimal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.sql.DataSource;
 import java.io.IOException;
@@ -214,8 +216,10 @@ class JdbcProvenanceTest {
         }
     }
 
-    @Test
-    void silentlySkippedEvidenceCannotBeMarkedComplete(@TempDir Path directory) throws IOException, SQLException {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 17_101})
+    void silentlySkippedEvidenceCannotBeMarkedComplete(int rows, @TempDir Path directory)
+            throws IOException, SQLException {
         var database = SchemaFixture.freshDatabase(directory);
         var repository = new JdbcRunRepository(database, TenantProvider.none(), true);
         try (var connection = database.getConnection(); var statement = connection.createStatement()) {
@@ -229,6 +233,9 @@ class JdbcProvenanceTest {
         var error = assertThrows(AllocationException.class, () -> repository.writeAndPublish(run.runId(), writer -> {
             writer.beginProvenanceCapture();
             writer.lineage(new RunSink.LineageLine("stage", "MERGE", "skip", "child", 1));
+            for (int i = 1; i < rows; i++) {
+                writer.lineage(new RunSink.LineageLine("stage", "MERGE", "source-" + i, "child", 1));
+            }
             return run.published(1, 1, 0, 0, 2);
         }));
         assertTrue(error.getMessage().contains("stored provenance"));

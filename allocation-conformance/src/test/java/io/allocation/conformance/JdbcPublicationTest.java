@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Exercises the shipped JDBC service using test bytecode that also runs on Java 8. */
 class JdbcPublicationTest {
 
-    private static final int ROWS = 2_051;
+    private static final int ROWS = 17_051;
     private static final Coord COORD = new Coord(new String[]{"ACME", "2026-01", "SKU-A"});
 
     @Test
@@ -139,18 +139,19 @@ class JdbcPublicationTest {
         assertEquals(ROWS + 16, published.rowCount());
         assertEquals(ROWS, reader.resultCount(run.runId()));
         assertStoredRows(source, "allocation_result", run.runId(), ROWS);
-        assertStoredRows(source, "allocation_result_anchor", run.runId(), 2);
+        assertStoredRows(source, "allocation_result_anchor", run.runId(), (ROWS - 1) / 1_024);
         assertStoredRows(source, "allocation_provenance", run.runId(), ROWS + 1);
         assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED, reader.provenanceCaptureStatus(run.runId()));
-        assertEquals(Arrays.asList(result(2_047), result(2_048), result(2_049), result(2_050)),
-                reader.resultsAtOffset(run.runId(), 2_047, 10));
+        int lastAnchor = (ROWS - 1) / 1_024 * 1_024;
+        assertEquals(Arrays.asList(result(lastAnchor - 1), result(lastAnchor), result(lastAnchor + 1)),
+                reader.resultsAtOffset(run.runId(), lastAnchor - 1, 3));
         JdbcRunRepository.ProvenancePage<RunSink.MembershipLine> first =
                 reader.membershipsForPool(run.runId(), "stage", "pool", 0, 2_048);
         assertEquals(2_048, first.rows().size());
         assertEquals(Long.valueOf(2_048), first.nextSequence());
         JdbcRunRepository.ProvenancePage<RunSink.MembershipLine> tail =
-                reader.membershipsForPool(run.runId(), "stage", "pool", first.nextSequence(), 10);
-        assertEquals(Arrays.asList(membership(2_048), membership(2_049), membership(2_050)), tail.rows());
+                reader.membershipsForPool(run.runId(), "stage", "pool", ROWS - 3, 10);
+        assertEquals(Arrays.asList(membership(ROWS - 3), membership(ROWS - 2), membership(ROWS - 1)), tail.rows());
         assertNull(tail.nextSequence());
     }
 

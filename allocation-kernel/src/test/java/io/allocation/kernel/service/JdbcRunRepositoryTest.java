@@ -302,17 +302,23 @@ class JdbcRunRepositoryTest {
     }
 
     @Test
-    void driverWithoutIndividualBatchCountsRecountsAndKeepsCorrectAnchors() throws SQLException {
+    void driverWithoutIndividualBatchCountsVerifiesRangesAndKeepsCorrectAnchors() throws SQLException {
         var run = state("01NOINFO", RunRepository.Status.RUNNING, 1_700_000_000_000L);
         repository.insert(run);
-        var recounted = new AtomicBoolean();
+        var checkpoints = new ArrayList<String>();
+        var tails = new ArrayList<String>();
         DataSource opaqueDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
             Object response = invoke(connection, call, args);
             if (call.getName().equals("prepareStatement") && args[0] instanceof String sql) {
                 if (sql.contains("result_count = (SELECT COUNT(*)")) {
-                    recounted.set(true);
+                    throw new AssertionError("verified checkpoints should avoid a full result recount");
                 }
-                if (sql.startsWith("INSERT INTO allocation_result ")) {
+                if (sql.startsWith("SELECT COUNT(*) FROM allocation_")) {
+                    assertTrue(sql.contains("seq > ?"), "verification must begin at the last verified sequence");
+                    (sql.endsWith("seq <= ?") ? checkpoints : tails).add(sql);
+                }
+                if (sql.startsWith("INSERT INTO allocation_result ")
+                        || sql.startsWith("INSERT INTO allocation_provenance\n")) {
                     return Proxy.newProxyInstance(JdbcRunRepositoryTest.class.getClassLoader(),
                             new Class<?>[]{PreparedStatement.class}, (statement, method, parameters) -> {
                                 Object result = invoke(response, method, parameters);
@@ -326,15 +332,25 @@ class JdbcRunRepositoryTest {
             return response;
         }));
 
-        new JdbcRunRepository(opaqueDatabase).writeAndPublish(run.runId(), writer -> {
-            writeUnitResults(writer, 1_101);
-            return run.published(1_101, 1_101, 1, 1_101, 1_700_000_001_000L);
+        int rows = 34_001;
+        new JdbcRunRepository(opaqueDatabase, TenantProvider.none(), true).writeAndPublish(run.runId(), writer -> {
+            writer.beginProvenanceCapture();
+            var coord = new Coord(new String[]{"P1", "A1"});
+            for (int i = 0; i < rows; i++) {
+                writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1));
+                writer.membership(new RunSink.MembershipLine("st1", "pool", "source-" + i, 1));
+            }
+            assertEquals(4, checkpoints.size());
+            assertTrue(tails.isEmpty());
+            return run.published(rows, rows, 1, rows, 1_700_000_001_000L);
         });
 
-        assertTrue(recounted.get());
-        assertEquals(1_101, repository.resultCount(run.runId()));
-        assertEquals(List.of(1024L), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
-        assertEquals("row-1024", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
+        assertEquals(2, tails.size());
+        assertEquals(rows, repository.resultCount(run.runId()));
+        assertEquals(rows / 1_024, JdbcServiceTest.anchorOffsets(dataSource, run.runId()).size());
+        assertEquals("row-33792", repository.resultsAtOffset(run.runId(), 33_792, 1).getFirst().rowId());
+        assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED,
+                repository.provenanceCaptureStatus(run.runId()));
     }
 
     @Test
@@ -349,11 +365,11 @@ class JdbcRunRepositoryTest {
         }
 
         repository.writeAndPublish(run.runId(), writer -> {
-            writeUnitResults(writer, 1_101);
-            return run.published(1_101, 1_101, 1, 1_101, 1_700_000_001_000L);
+            writeUnitResults(writer, 17_101);
+            return run.published(17_101, 17_101, 1, 17_101, 1_700_000_001_000L);
         });
 
-        assertEquals(1_100, repository.resultCount(run.runId()));
+        assertEquals(17_100, repository.resultCount(run.runId()));
         assertEquals(List.of(), JdbcServiceTest.anchorOffsets(dataSource, run.runId()));
         assertEquals("row-1025", repository.resultsAtOffset(run.runId(), 1024, 1).getFirst().rowId());
     }
