@@ -124,6 +124,7 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 | Evidence, idempotent runs, JDBC persistence | SQLite, MySQL 8, and PostgreSQL 15 and 18 have real database tests |
 | Reconciliation (in-memory and sharded-on-disk) | covered by the kernel suite |
 | Large-batch throughput and memory | Java 8 CLI measured with one million results and two million amount rows under bounded heaps. [Measurements and replay commands](docs/PERF.md#16-java-8-cli-规模验证) |
+| JDBC publication and deep pages | Java 8 benchmark on MySQL and PostgreSQL with 100,000 results and retained evidence. [Measurements and replay commands](docs/PERF.md#17-java-8-jdbc-发布与深页实测) |
 | Service layer: preview / submit / status / result / explain / reconcile / cancel | done, with live progress |
 | Spring Boot starter, REST, and actuator metrics | available on Java 21 main |
 | Data that lives in a table | done — implement `AllocationInput`, pass it as `AmountSource.Custom` (`docs/API.md` §1.2) |

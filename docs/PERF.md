@@ -381,3 +381,47 @@ python3 tools/bench_allocation.py .bench/java8-deep .bench/java8-deep-out \
 横向比较时在任一命令追加 `--runner jdk21 /path/to/jdk-21/bin/java "$JAR"`。工具保留每次运行的证据，
 并在输出目录生成 `benchmark.json`，记录各次耗时、输入和证据摘要。上述两组各自跑完两种 JVM 会写出约 4 GiB 的证据。
 复测 5 万行阈值时，使用深表命令和新输出目录，设置 `--max-rows 50000 --spill-rows 10000`。
+
+## 17. Java 8 JDBC 发布与深页实测
+
+引擎版本为 `ccf585a`，本机 Windows 11、i5-12490F、16 GiB 内存，客户端使用 HotSpot 8u202、
+`-Xmx64m` 和 SerialGC。每次写入 100 个池、100,000 条终端结果、100,000 条账本和 100,000 条入池证据。
+单客户端连接本地数据库。MySQL 8.0.45 使用 Connector/J 8.0.33，PostgreSQL 15.19 使用 pgJDBC 42.7.15。
+
+先以 2,051 条结果分别预跑默认配置和驱动批量重写，再交替运行两种配置各三次，取中位数。发布耗时包括
+打开写入连接、构造合成证据、批写和发布。发布尾段从最后一条证据传入仓储后开始计时，包含尾批及发布事务。
+深页使用 `resultsAtOffset` 从偏移 90,000 读取 20 条，每次使用新 JDBC 连接。每轮预读 3 次、记录 9 次，
+表格汇总三轮的中位数。数据生成规则的求值、应用连接池和业务并发在此测量范围之外。
+
+| 数据库 | 驱动批量重写 | 写入至发布 | 发布尾段 | 深页读取 | 每秒终端结果 |
+|---|---|---:|---:|---:|---:|
+| MySQL 8.0.45 | 关闭 | 45.260 秒 | 21.972 毫秒 | 8.510 毫秒 | 2,209 |
+| MySQL 8.0.45 | 开启 | 11.914 秒 | 92.444 毫秒 | 7.403 毫秒 | 8,394 |
+| PostgreSQL 15.19 | 关闭 | 5.212 秒 | 2.791 毫秒 | 22.770 毫秒 | 19,185 |
+| PostgreSQL 15.19 | 开启 | 4.372 秒 | 26.296 毫秒 | 22.035 毫秒 | 22,872 |
+
+MySQL 保持 `innodb_flush_log_at_trx_commit=1`、`sync_binlog=1` 并启用 binlog。PostgreSQL 保持
+`fsync=on`、`synchronous_commit=on`。在这组负载上，驱动批量重写让 MySQL 整批耗时下降 73.7%，
+PostgreSQL 下降 16.1%。两库的发布尾段均变长。驱动未逐条确认写入时，仓储在发布前按实际存储核对行数。
+宿主可通过 MySQL 的 `rewriteBatchedStatements=true` 或 PostgreSQL 的 `reWriteBatchedInserts=true`
+试跑同一批业务输入。
+
+每组核对持久化结果数和金额、账本与入池证据行数、采集完成标记、定位点数量，以及深页的 20 条完整记录。
+测量在专用测试实例中进行。工具创建并清理本次生成的数据库或 schema，填充和清理 DDL 不计入耗时。
+
+```bash
+mvn -pl allocation-kernel -am package -DskipTests
+KERNEL=allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar
+MYSQL_DRIVER="$HOME/.m2/repository/com/mysql/mysql-connector-j/8.0.33/mysql-connector-j-8.0.33.jar"
+PG_DRIVER="$HOME/.m2/repository/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar"
+mkdir -p .bench/jdbc-publication
+CP="$KERNEL:$MYSQL_DRIVER:$PG_DRIVER"
+javac -encoding UTF-8 -cp "$CP" -d .bench/jdbc-publication tools/bench/JdbcPublicationBench.java
+ALLOCATION_BENCH_URL=jdbc:mysql://127.0.0.1:3306 ALLOCATION_BENCH_USER=root \
+  java -Xmx64m -XX:+UseSerialGC -cp "$CP:.bench/jdbc-publication" JdbcPublicationBench mysql 100000 3
+ALLOCATION_BENCH_URL=jdbc:postgresql://127.0.0.1:5432/allocation_tests ALLOCATION_BENCH_USER=postgres \
+  java -Xmx64m -XX:+UseSerialGC -cp "$CP:.bench/jdbc-publication" JdbcPublicationBench postgres 100000 3
+```
+
+在仓库根目录使用 JDK 8 编译和运行，Windows 上的 classpath 分隔符为 `;`。需要口令时通过
+`ALLOCATION_BENCH_PASSWORD` 传入。测试账号需要创建和清理临时数据库或 schema 的权限。
