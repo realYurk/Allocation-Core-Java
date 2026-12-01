@@ -29,6 +29,13 @@ jobs:
             allocation-example/data/sku/sku-overhead.json target/sku-java8 --workers 4 --gzip-evidence
           java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar verify-evidence target/sku-java8
 
+      - name: compare parallel and spilled allocation evidence on Java 8
+        run: |
+          python3 tools/gen_bench.py target/scale-input 12 100 24000
+          python3 tools/bench_allocation.py target/scale-input target/scale-result \
+            --runner jdk8 java allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar \
+            --heap-mib 64 --repeats 1
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20

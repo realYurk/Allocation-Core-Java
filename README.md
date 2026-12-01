@@ -123,7 +123,7 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 | Rule model, planner, multi-stage executor (MERGE, filters, hierarchies) | done |
 | Evidence, idempotent runs, JDBC persistence | SQLite, MySQL 8, and PostgreSQL 15 and 18 have real database tests |
 | Reconciliation (in-memory and sharded-on-disk) | covered by the kernel suite |
-| Large-batch throughput and memory | Java 21 main has baselines in `docs/PERF.md`. Java 8 production limits need representative measurements. |
+| Large-batch throughput and memory | Java 8 CLI measured with one million results and two million amount rows under bounded heaps. [Measurements and replay commands](docs/PERF.md#16-java-8-cli-规模验证) |
 | Service layer: preview / submit / status / result / explain / reconcile / cancel | done, with live progress |
 | Spring Boot starter, REST, and actuator metrics | available on Java 21 main |
 | Data that lives in a table | done — implement `AllocationInput`, pass it as `AmountSource.Custom` (`docs/API.md` §1.2) |

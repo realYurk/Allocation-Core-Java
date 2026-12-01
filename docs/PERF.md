@@ -345,3 +345,39 @@ java -jar allocation-bench/target/allocation-bench-1.0.0-SNAPSHOT.jar '.*splitRe
 | `CSV.gz` 审计归档 | 49.52 MB | 5.854 秒 |
 
 归档体积下降 81.2%。三组解压后的五张证据表均与普通 CSV 的 SHA-256 一致，三次压缩文件的 SHA-256 也分别一致。三个归档均通过 `verify-evidence`，压缩结果和普通结果直接进行流式对账，100 万条全部匹配。
+
+## 16. Java 8 CLI 规模验证
+
+使用 `codex/java8` 的 `90926c1` 工件。同一个 JAR 在 Windows 11 本机运行，CPU 为 i5-12490F，
+内存为 16 GiB，运行时分别为 HotSpot 8u202 和 21.0.9。每种运行时交替执行三次，取中位数。
+基准采用 SerialGC、4 workers 和 25 万行落盘阈值，计入 JVM 启动、读取输入和写出完整 CSV 证据。
+表中的内存是配置的 Java 堆上限。
+
+| 负载 | 最大堆 | Java 8 | Java 21 |
+|---|---:|---:|---:|
+| 1,000 池 × 1,000 目标，100 万条结果 | 96 MiB | 2.457 秒 | 2.036 秒 |
+| 200 万条金额输入，100 池 × 100 目标，1 万条结果 | 64 MiB | 6.221 秒 | 3.494 秒 |
+
+额外以 1 worker 运行落盘路径，宽表阈值为 128 行，深表为 5 万行。工具从输入和结果 CSV 独立核对各池
+金额，校验五张审计表的行数与 SHA-256。跨运行时、重复执行及切换 worker 和落盘配置后，五张表均逐字节一致。
+统计适用于本地 CLI 和这两组输入，JDBC 吞吐及整进程内存另行测量。
+
+另用深表样本固定 Java 8、64 MiB 堆和 4 workers，交替测量两种落盘阈值各三次。阈值从 25 万行降至
+5 万行后，耗时中位数从 6.097 秒降至 5.251 秒，减少 13.9%。五张审计表仍逐字节一致。
+
+从仓库根目录用 Java 8 执行以下命令。每次指定一个新输出目录。
+
+```bash
+mvn -pl allocation-kernel -am package -DskipTests
+JAR=allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar
+python3 tools/gen_bench.py .bench/java8-wide 1000 1000
+python3 tools/gen_bench.py .bench/java8-deep 100 100 2000000
+python3 tools/bench_allocation.py .bench/java8-wide .bench/java8-wide-out \
+  --runner jdk8 java "$JAR" --heap-mib 96
+python3 tools/bench_allocation.py .bench/java8-deep .bench/java8-deep-out \
+  --runner jdk8 java "$JAR" --heap-mib 64 --spill-rows 50000
+```
+
+横向比较时在任一命令追加 `--runner jdk21 /path/to/jdk-21/bin/java "$JAR"`。工具保留每次运行的证据，
+并在输出目录生成 `benchmark.json`，记录各次耗时、输入和证据摘要。上述两组各自跑完两种 JVM 会写出约 4 GiB 的证据。
+复测 5 万行阈值时，使用深表命令和新输出目录，设置 `--max-rows 50000 --spill-rows 10000`。
