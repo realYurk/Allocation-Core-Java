@@ -2,11 +2,14 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.exec.RunSink;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -48,7 +51,49 @@ public final class InMemoryRunRepository implements RunRepository {
         return tenant == null || tenant.isEmpty() ? null : tenant;
     }
 
-    private record TenantKey(String tenant, String idempotencyKey) {
+    private static final class TenantKey {
+        private final String tenant;
+        private final String idempotencyKey;
+
+        private TenantKey(String tenant, String idempotencyKey) {
+            this.tenant = tenant;
+            this.idempotencyKey = idempotencyKey;
+        }
+
+        public String tenant() {
+            return tenant;
+        }
+
+        public String idempotencyKey() {
+            return idempotencyKey;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            TenantKey other = (TenantKey) object;
+            return Objects.equals(tenant, other.tenant)
+                    && Objects.equals(idempotencyKey, other.idempotencyKey);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(tenant);
+            hash = 31 * hash + Objects.hashCode(idempotencyKey);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "TenantKey[tenant=" + tenant
+                    + ", idempotencyKey=" + idempotencyKey + ']';
+        }
+
     }
 
     @Override
@@ -82,9 +127,9 @@ public final class InMemoryRunRepository implements RunRepository {
                             "evidence for " + runId + " was committed twice");
                 }
                 committed = true;
-                pools.put(runId, List.copyOf(poolRows));
-                lines.put(runId, List.copyOf(lineRows));
-                results.put(runId, List.copyOf(resultRows));
+                pools.put(runId, ImmutableCollections.listCopy(poolRows));
+                lines.put(runId, ImmutableCollections.listCopy(lineRows));
+                results.put(runId, ImmutableCollections.listCopy(resultRows));
             }
 
             @Override
@@ -142,7 +187,7 @@ public final class InMemoryRunRepository implements RunRepository {
                 .filter(run -> run.status() == status)
                 .sorted(java.util.Comparator.comparingLong(RunRecord::startedAtEpochMs))
                 .limit(limit)
-                .toList();
+                .collect(ImmutableCollections.toImmutableList());
     }
 
     @Override
@@ -197,41 +242,41 @@ public final class InMemoryRunRepository implements RunRepository {
 
     @Override
     public void savePools(String runId, List<PoolRecord> records) {
-        pools.put(runId, List.copyOf(records));
+        pools.put(runId, ImmutableCollections.listCopy(records));
     }
 
     @Override
     public void saveLines(String runId, List<RunSink.LedgerLine> records) {
-        lines.put(runId, List.copyOf(records));
+        lines.put(runId, ImmutableCollections.listCopy(records));
     }
 
     @Override
     public void saveResults(String runId, List<RunSink.ResultLine> records) {
-        results.put(runId, List.copyOf(records));
+        results.put(runId, ImmutableCollections.listCopy(records));
     }
 
     @Override
     public List<PoolRecord> pools(String runId) {
-        return pools.getOrDefault(runId, List.of());
+        return pools.getOrDefault(runId, Collections.emptyList());
     }
 
     @Override
     public List<RunSink.LedgerLine> lines(String runId) {
-        return lines.getOrDefault(runId, List.of());
+        return lines.getOrDefault(runId, Collections.emptyList());
     }
 
     @Override
     public List<RunSink.ResultLine> results(String runId, long afterSeq, int limit) {
-        List<RunSink.ResultLine> all = results.getOrDefault(runId, List.of());
+        List<RunSink.ResultLine> all = results.getOrDefault(runId, Collections.emptyList());
         long start = Math.max(0L, afterSeq);
         if (start >= all.size()) {
-            return List.of();
+            return Collections.emptyList();
         }
         return new ArrayList<>(all.subList((int) start, (int) Math.min(all.size(), start + limit)));
     }
 
     @Override
     public int resultCount(String runId) {
-        return results.getOrDefault(runId, List.of()).size();
+        return results.getOrDefault(runId, Collections.emptyList()).size();
     }
 }

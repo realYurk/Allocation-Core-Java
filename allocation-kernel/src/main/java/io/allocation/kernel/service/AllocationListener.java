@@ -1,9 +1,13 @@
 package io.allocation.kernel.service;
 
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Observes the lifecycle of runs.
@@ -90,12 +94,12 @@ public interface AllocationListener {
      */
     final class Composite implements AllocationListener {
 
-        private static final System.Logger LOG = System.getLogger(Composite.class.getName());
+        private static final Logger LOG = Logger.getLogger(Composite.class.getName());
 
         private final List<AllocationListener> targets;
 
         Composite(List<AllocationListener> targets) {
-            this.targets = List.copyOf(targets);
+            this.targets = ImmutableCollections.listCopy(targets);
         }
 
         @Override
@@ -106,7 +110,7 @@ public interface AllocationListener {
                 } catch (RuntimeException | Error failure) {
                     // Swallowed on purpose: the engine's own guard would end the run's listener calls for
                     // this event, and the other listeners have not been told yet.
-                    LOG.log(System.Logger.Level.WARNING, "allocation listener " + (i + 1) + " of "
+                    LOG.log(Level.WARNING, "allocation listener " + (i + 1) + " of "
                             + targets.size() + " failed on " + event.getClass().getSimpleName()
                             + " for run " + event.runId(), failure);
                 }
@@ -117,7 +121,7 @@ public interface AllocationListener {
     void on(Event event);
 
     /** Something that happened to a run. Every variant carries the run id and the wall clock. */
-    sealed interface Event permits Submitted, Started, Published, Failed, Cancelled {
+    interface Event {
 
         String runId();
 
@@ -126,16 +130,118 @@ public interface AllocationListener {
 
     /**
      * The run was accepted and is queued.
-     *
-     * @param idempotentReplay true when the key had already been used, so nothing was queued and the
-     *                         event refers to the run that existed before
      */
-    record Submitted(String runId, String ruleCode, boolean idempotentReplay, long atEpochMs)
-            implements Event {
+    final class Submitted implements Event {
+        private final String runId;
+        private final String ruleCode;
+        private final boolean idempotentReplay;
+        private final long atEpochMs;
+
+        /**
+         * @param idempotentReplay true when the key had already been used, so nothing was queued and the
+         *                         event refers to the run that existed before
+         */
+        public Submitted(String runId, String ruleCode, boolean idempotentReplay, long atEpochMs) {
+            this.runId = runId;
+            this.ruleCode = ruleCode;
+            this.idempotentReplay = idempotentReplay;
+            this.atEpochMs = atEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public String ruleCode() {
+            return ruleCode;
+        }
+
+        public boolean idempotentReplay() {
+            return idempotentReplay;
+        }
+
+        public long atEpochMs() {
+            return atEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Submitted other = (Submitted) object;
+            return Objects.equals(runId, other.runId)
+                    && Objects.equals(ruleCode, other.ruleCode)
+                    && idempotentReplay == other.idempotentReplay
+                    && atEpochMs == other.atEpochMs;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Objects.hashCode(ruleCode);
+            hash = 31 * hash + Boolean.hashCode(idempotentReplay);
+            hash = 31 * hash + Long.hashCode(atEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Submitted[runId=" + runId
+                    + ", ruleCode=" + ruleCode
+                    + ", idempotentReplay=" + idempotentReplay
+                    + ", atEpochMs=" + atEpochMs + ']';
+        }
+
     }
 
     /** Execution began: the record moved to {@code RUNNING} and evidence is being written. */
-    record Started(String runId, long atEpochMs) implements Event {
+    final class Started implements Event {
+        private final String runId;
+        private final long atEpochMs;
+
+        public Started(String runId, long atEpochMs) {
+            this.runId = runId;
+            this.atEpochMs = atEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public long atEpochMs() {
+            return atEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Started other = (Started) object;
+            return Objects.equals(runId, other.runId)
+                    && atEpochMs == other.atEpochMs;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Long.hashCode(atEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Started[runId=" + runId
+                    + ", atEpochMs=" + atEpochMs + ']';
+        }
+
     }
 
     /**
@@ -144,15 +250,200 @@ public interface AllocationListener {
      * <p>The amounts are the run's own totals as they were written to the record, not a re-derivation, so
      * a listener that audits conservation is auditing exactly what the caller will see.
      */
-    record Published(String runId, long inputAmount, long outputAmount, int poolCount, long rowCount,
-                     long atEpochMs) implements Event {
+    final class Published implements Event {
+        private final String runId;
+        private final long inputAmount;
+        private final long outputAmount;
+        private final int poolCount;
+        private final long rowCount;
+        private final long atEpochMs;
+
+        public Published(
+                String runId,
+                long inputAmount,
+                long outputAmount,
+                int poolCount,
+                long rowCount,
+                long atEpochMs) {
+            this.runId = runId;
+            this.inputAmount = inputAmount;
+            this.outputAmount = outputAmount;
+            this.poolCount = poolCount;
+            this.rowCount = rowCount;
+            this.atEpochMs = atEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public long inputAmount() {
+            return inputAmount;
+        }
+
+        public long outputAmount() {
+            return outputAmount;
+        }
+
+        public int poolCount() {
+            return poolCount;
+        }
+
+        public long rowCount() {
+            return rowCount;
+        }
+
+        public long atEpochMs() {
+            return atEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Published other = (Published) object;
+            return Objects.equals(runId, other.runId)
+                    && inputAmount == other.inputAmount
+                    && outputAmount == other.outputAmount
+                    && poolCount == other.poolCount
+                    && rowCount == other.rowCount
+                    && atEpochMs == other.atEpochMs;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Long.hashCode(inputAmount);
+            hash = 31 * hash + Long.hashCode(outputAmount);
+            hash = 31 * hash + Integer.hashCode(poolCount);
+            hash = 31 * hash + Long.hashCode(rowCount);
+            hash = 31 * hash + Long.hashCode(atEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Published[runId=" + runId
+                    + ", inputAmount=" + inputAmount
+                    + ", outputAmount=" + outputAmount
+                    + ", poolCount=" + poolCount
+                    + ", rowCount=" + rowCount
+                    + ", atEpochMs=" + atEpochMs + ']';
+        }
+
     }
 
     /** The run ended without an answer. {@code code} is why. */
-    record Failed(String runId, ErrorCode code, String message, long atEpochMs) implements Event {
+    final class Failed implements Event {
+        private final String runId;
+        private final ErrorCode code;
+        private final String message;
+        private final long atEpochMs;
+
+        public Failed(String runId, ErrorCode code, String message, long atEpochMs) {
+            this.runId = runId;
+            this.code = code;
+            this.message = message;
+            this.atEpochMs = atEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public ErrorCode code() {
+            return code;
+        }
+
+        public String message() {
+            return message;
+        }
+
+        public long atEpochMs() {
+            return atEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Failed other = (Failed) object;
+            return Objects.equals(runId, other.runId)
+                    && Objects.equals(code, other.code)
+                    && Objects.equals(message, other.message)
+                    && atEpochMs == other.atEpochMs;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Objects.hashCode(code);
+            hash = 31 * hash + Objects.hashCode(message);
+            hash = 31 * hash + Long.hashCode(atEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Failed[runId=" + runId
+                    + ", code=" + code
+                    + ", message=" + message
+                    + ", atEpochMs=" + atEpochMs + ']';
+        }
+
     }
 
     /** Somebody stopped the run. Not a failure, and deliberately a separate variant. */
-    record Cancelled(String runId, long atEpochMs) implements Event {
+    final class Cancelled implements Event {
+        private final String runId;
+        private final long atEpochMs;
+
+        public Cancelled(String runId, long atEpochMs) {
+            this.runId = runId;
+            this.atEpochMs = atEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public long atEpochMs() {
+            return atEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Cancelled other = (Cancelled) object;
+            return Objects.equals(runId, other.runId)
+                    && atEpochMs == other.atEpochMs;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Long.hashCode(atEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Cancelled[runId=" + runId
+                    + ", atEpochMs=" + atEpochMs + ']';
+        }
+
     }
 }

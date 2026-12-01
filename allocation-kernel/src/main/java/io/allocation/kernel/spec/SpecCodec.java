@@ -1,5 +1,6 @@
 package io.allocation.kernel.spec;
 
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.json.Json;
 import io.allocation.kernel.json.JsonException;
 import io.allocation.kernel.json.JsonFields;
@@ -9,7 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,15 +40,15 @@ public final class SpecCodec {
         List<String> immutable = f.optStringList("immutable_dimensions");
         Map<String, Map<String, List<String>>> hierarchies = readHierarchies(f);
         JsonValue.Obj datasets = f.optObject("datasets");
-        Map<String, String> amounts = Map.of();
-        Map<String, String> drivers = Map.of();
+        Map<String, String> amounts = Collections.emptyMap();
+        Map<String, String> drivers = Collections.emptyMap();
         if (datasets != null) {
             JsonFields d = JsonFields.of(datasets, "datasets");
             Map<String, String> readAmounts = d.optStringMap("amounts");
             Map<String, String> readDrivers = d.optStringMap("drivers");
             d.done();
-            amounts = readAmounts == null ? Map.of() : readAmounts;
-            drivers = readDrivers == null ? Map.of() : readDrivers;
+            amounts = readAmounts == null ? Collections.emptyMap() : readAmounts;
+            drivers = readDrivers == null ? Collections.emptyMap() : readDrivers;
         }
         List<JsonValue.Obj> rawStages = f.optObjectList("stages");
         if (rawStages == null) {
@@ -73,27 +74,30 @@ public final class SpecCodec {
     private static Map<String, Map<String, List<String>>> readHierarchies(JsonFields f) {
         JsonValue.Obj raw = f.optObject("hierarchies");
         if (raw == null) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         Map<String, Map<String, List<String>>> out = new LinkedHashMap<>();
         String base = "hierarchies";
         for (Map.Entry<String, JsonValue> dimEntry : raw.fields().entrySet()) {
-            if (!(dimEntry.getValue() instanceof JsonValue.Obj members)) {
+            if (!(dimEntry.getValue() instanceof JsonValue.Obj)) {
                 throw new JsonException(base + "." + dimEntry.getKey() + ": expected object");
             }
+            JsonValue.Obj members = (JsonValue.Obj) dimEntry.getValue();
             Map<String, List<String>> levels = new LinkedHashMap<>();
             for (Map.Entry<String, JsonValue> memberEntry : members.fields().entrySet()) {
-                if (!(memberEntry.getValue() instanceof JsonValue.Arr children)) {
+                if (!(memberEntry.getValue() instanceof JsonValue.Arr)) {
                     throw new JsonException(base + "." + dimEntry.getKey() + "." + memberEntry.getKey()
                             + ": expected array of members");
                 }
+                JsonValue.Arr children = (JsonValue.Arr) memberEntry.getValue();
                 List<String> list = new ArrayList<>(children.size());
                 for (int i = 0; i < children.size(); i++) {
                     JsonValue child = children.at(i);
-                    if (!(child instanceof JsonValue.Str s)) {
+                    if (!(child instanceof JsonValue.Str)) {
                         throw new JsonException(base + "." + dimEntry.getKey() + "." + memberEntry.getKey()
                                 + "[" + i + "]: expected string");
                     }
+                    JsonValue.Str s = (JsonValue.Str) child;
                     list.add(s.value());
                 }
                 levels.put(memberEntry.getKey(), list);
@@ -132,7 +136,7 @@ public final class SpecCodec {
         Boolean enabled = f.optBoolean("enabled");
         f.done();
         return new StageSpec(operation, id, inputs, source, target,
-                conservationKeys == null ? List.of() : conservationKeys, allocations, enabled);
+                conservationKeys == null ? Collections.emptyList() : conservationKeys, allocations, enabled);
     }
 
     private static StageOperation readOperation(String raw, String path) {
@@ -149,7 +153,7 @@ public final class SpecCodec {
 
     private static SourceSpec readSource(JsonValue.Obj raw, String path) {
         if (raw == null) {
-            return new SourceSpec(Map.of(), Map.of());
+            return new SourceSpec(Collections.emptyMap(), Collections.emptyMap());
         }
         JsonFields f = JsonFields.of(raw, path);
         Map<String, String> rawGrouping = f.optStringMap("grouping");
@@ -171,7 +175,7 @@ public final class SpecCodec {
 
     private static Map<String, FilterSpec> readFilters(Map<String, JsonValue.Obj> raw, String path) {
         if (raw == null) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         Map<String, FilterSpec> out = new LinkedHashMap<>();
         for (Map.Entry<String, JsonValue.Obj> entry : raw.entrySet()) {
@@ -186,7 +190,7 @@ public final class SpecCodec {
 
     private static Map<String, TargetSpec> readTargets(Map<String, JsonValue.Obj> raw, String path) {
         if (raw == null) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         Map<String, TargetSpec> out = new LinkedHashMap<>();
         for (Map.Entry<String, JsonValue.Obj> entry : raw.entrySet()) {
@@ -256,7 +260,7 @@ public final class SpecCodec {
     public static String sha256Hex(byte[] bytes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(bytes));
+            return Digests.hex(digest.digest(bytes));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }

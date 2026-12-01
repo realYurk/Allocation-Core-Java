@@ -2,6 +2,8 @@ package io.allocation.kernel.exec;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
+import io.allocation.kernel.compat.Streams;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.money.Decimal;
@@ -9,15 +11,15 @@ import io.allocation.kernel.spec.AllocationSpec;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -44,7 +46,7 @@ public final class InMemoryInput implements AllocationInput {
 
     @Override
     public List<Row> readAmounts(String dataset) {
-        return amountDataset(dataset).rows().stream().map(row -> row.withIds(row.ids())).toList();
+        return amountDataset(dataset).rows().stream().map(row -> row.withIds(row.ids())).collect(ImmutableCollections.toImmutableList());
     }
 
     @Override
@@ -78,13 +80,97 @@ public final class InMemoryInput implements AllocationInput {
         return data == null ? null : data.sha256();
     }
 
-    private record DriverKey(String dataset, String weightField) {
+    private static final class DriverKey {
+        private final String dataset;
+        private final String weightField;
+
+        private DriverKey(String dataset, String weightField) {
+            this.dataset = dataset;
+            this.weightField = weightField;
+        }
+
+        public String dataset() {
+            return dataset;
+        }
+
+        public String weightField() {
+            return weightField;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            DriverKey other = (DriverKey) object;
+            return Objects.equals(dataset, other.dataset)
+                    && Objects.equals(weightField, other.weightField);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(dataset);
+            hash = 31 * hash + Objects.hashCode(weightField);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "DriverKey[dataset=" + dataset
+                    + ", weightField=" + weightField + ']';
+        }
+
     }
 
-    private record Dataset<T>(List<T> rows, String sha256) {
+    private static final class Dataset<T> {
+        private final List<T> rows;
+        private final String sha256;
+
+        private Dataset(List<T> rows, String sha256) {
+            this.rows = rows;
+            this.sha256 = sha256;
+        }
+
+        public List<T> rows() {
+            return rows;
+        }
+
+        public String sha256() {
+            return sha256;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Dataset<?> other = (Dataset<?>) object;
+            return Objects.equals(rows, other.rows)
+                    && Objects.equals(sha256, other.sha256);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(rows);
+            hash = 31 * hash + Objects.hashCode(sha256);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Dataset[rows=" + rows
+                    + ", sha256=" + sha256 + ']';
+        }
+
         private static <T> Dataset<T> snapshot(List<T> rows, RowEncoder<T> encoder) {
-            var digest = Digests.sha256();
-            try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+            MessageDigest digest = Digests.sha256();
+            try (DataOutputStream out = new DataOutputStream(new DigestOutputStream(Streams.discardOutput(), digest))) {
                 out.writeInt(rows.size());
                 for (T row : rows) {
                     encoder.write(out, row);
@@ -92,7 +178,7 @@ public final class InMemoryInput implements AllocationInput {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            return new Dataset<>(List.copyOf(rows), HexFormat.of().formatHex(digest.digest()));
+            return new Dataset<>(ImmutableCollections.listCopy(rows), Digests.hex(digest.digest()));
         }
     }
 
@@ -199,7 +285,7 @@ public final class InMemoryInput implements AllocationInput {
         }
 
         public InMemoryInput build() {
-            return new InMemoryInput(Map.copyOf(amounts), Map.copyOf(drivers));
+            return new InMemoryInput(ImmutableCollections.mapCopy(amounts), ImmutableCollections.mapCopy(drivers));
         }
     }
 }

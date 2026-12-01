@@ -2,6 +2,8 @@ package io.allocation.kernel.reconcile;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
+import io.allocation.kernel.compat.Streams;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.io.CsvFile;
@@ -13,6 +15,7 @@ import io.allocation.kernel.text.Text;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.AbstractMap;
@@ -21,6 +24,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Reads a result or reference CSV into canonical-coordinate amounts.
@@ -50,23 +54,71 @@ public final class ReferenceCsv {
     public static final int MAX_KEY_BYTES = 8192;
 
     /** Provenance columns written by the engine that are never business coordinates. */
-    private static final List<String> PROVENANCE = List.of("terminal_stage", "row_id");
+    private static final List<String> PROVENANCE = ImmutableCollections.list("terminal_stage", "row_id");
 
     private ReferenceCsv() {
     }
 
     /**
      * A parsed table.
-     *
-     * @param dimensions dimension names, in canonical key order
-     * @param rows       coordinate key to scaled amount, in file order and including duplicates
-     * @param sha256     digest of the raw file bytes, for the evidence chain
      */
-    public record Table(List<String> dimensions, List<Map.Entry<String, Long>> rows, String sha256) {
+    public static final class Table {
+        private final List<String> dimensions;
+        private final List<Map.Entry<String, Long>> rows;
+        private final String sha256;
 
-        public Table {
-            dimensions = List.copyOf(dimensions);
-            rows = List.copyOf(rows);
+        /**
+         * @param dimensions dimension names, in canonical key order
+         * @param rows       coordinate key to scaled amount, in file order and including duplicates
+         * @param sha256     digest of the raw file bytes, for the evidence chain
+         */
+        public Table(List<String> dimensions, List<Map.Entry<String, Long>> rows, String sha256) {
+            dimensions = ImmutableCollections.listCopy(dimensions);
+            rows = ImmutableCollections.listCopy(rows);
+            this.dimensions = dimensions;
+            this.rows = rows;
+            this.sha256 = sha256;
+        }
+
+        public List<String> dimensions() {
+            return dimensions;
+        }
+
+        public List<Map.Entry<String, Long>> rows() {
+            return rows;
+        }
+
+        public String sha256() {
+            return sha256;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Table other = (Table) object;
+            return Objects.equals(dimensions, other.dimensions)
+                    && Objects.equals(rows, other.rows)
+                    && Objects.equals(sha256, other.sha256);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(dimensions);
+            hash = 31 * hash + Objects.hashCode(rows);
+            hash = 31 * hash + Objects.hashCode(sha256);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Table[dimensions=" + dimensions
+                    + ", rows=" + rows
+                    + ", sha256=" + sha256 + ']';
         }
 
         public long rowCount() {
@@ -93,8 +145,8 @@ public final class ReferenceCsv {
         try {
             bytes = Files.readAllBytes(path);
             if (CsvFile.isGzip(path)) {
-                try (var decoded = CsvFile.decode(path, new ByteArrayInputStream(bytes))) {
-                    csv = decoded.readAllBytes();
+                try (InputStream decoded = CsvFile.decode(path, new ByteArrayInputStream(bytes))) {
+                    csv = Streams.readAll(decoded);
                 }
             } else {
                 csv = bytes;
@@ -210,7 +262,7 @@ public final class ReferenceCsv {
             throw new AllocationException(ErrorCode.RULE_INVALID,
                     "coordinate dimensions differ: " + a + " vs " + b);
         }
-        return List.copyOf(a);
+        return ImmutableCollections.listCopy(a);
     }
 
     /** Kept for callers that want to order their own table the same way. */

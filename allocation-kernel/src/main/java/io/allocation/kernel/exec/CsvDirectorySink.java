@@ -1,5 +1,6 @@
 package io.allocation.kernel.exec;
 
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.io.CsvWriteException;
 import io.allocation.kernel.io.CsvWriter;
 import io.allocation.kernel.spec.AllocationSpec;
@@ -24,7 +25,7 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class CsvDirectorySink implements RunSink, AutoCloseable {
 
-    static final List<String> EVIDENCE_FILES = List.of(
+    static final List<String> EVIDENCE_FILES = ImmutableCollections.list(
             "results.csv", "ledger.csv", "source_to_pool.csv", "reconciliation.csv", "lineage_links.csv");
 
     private final CsvWriter results;
@@ -58,14 +59,14 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
             resultHeader.add("row_id");
             resultHeader.addAll(spec.dimensions());
             resultHeader.add("amount");
-            List<List<String>> headers = List.of(
+            List<List<String>> headers = ImmutableCollections.list(
                     resultHeader,
-                    List.of(
+                    ImmutableCollections.list(
                             "stage", "rule", "pool", "target", "target_row_id", "pool_amount",
                             "share_amount", "driver_weight", "driver_denominator", "allocated_amount"),
-                    List.of("stage", "pool", "upstream_row_id", "input_amount"),
-                    List.of("stage", "pool", "input_amount", "output_amount", "delta", "status"),
-                    List.of("stage", "event", "parent_row_id", "child_row_id", "parent_amount"));
+                    ImmutableCollections.list("stage", "pool", "upstream_row_id", "input_amount"),
+                    ImmutableCollections.list("stage", "pool", "input_amount", "output_amount", "delta", "status"),
+                    ImmutableCollections.list("stage", "event", "parent_row_id", "child_row_id", "parent_amount"));
             for (int i = 0; i < EVIDENCE_FILES.size(); i++) {
                 String name = EVIDENCE_FILES.get(i) + (gzip ? ".gz" : "");
                 CsvWriter writer = open(directory.resolve(name), gzip);
@@ -80,7 +81,7 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
             } catch (RuntimeException closing) {
                 failure.addSuppressed(closing);
             }
-            throw failure instanceof RuntimeException runtime ? runtime
+            throw failure instanceof RuntimeException ? (RuntimeException) failure
                     : new CsvWriteException("cannot create evidence directory " + directory, failure);
         }
     }
@@ -140,7 +141,7 @@ public final class CsvDirectorySink implements RunSink, AutoCloseable {
 
     @Override
     public void close() {
-        closeAll(List.of(results, ledger, membership, reconciliation, lineage));
+        closeAll(ImmutableCollections.list(results, ledger, membership, reconciliation, lineage));
     }
 
     /**

@@ -4,6 +4,7 @@ import io.allocation.kernel.reconcile.ShardedReconciler;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * What a caller can ask the engine to do.
@@ -48,18 +49,113 @@ public interface AllocationTemplate {
 
     /**
      * Submission receipt.
-     *
-     * @param idempotentReplay true when the key had already been used and nothing was recomputed
      */
-    record SubmitResult(String runId, RunRepository.Status status, boolean idempotentReplay) {
+    final class SubmitResult {
+        private final String runId;
+        private final RunRepository.Status status;
+        private final boolean idempotentReplay;
+
+        /**
+         * @param idempotentReplay true when the key had already been used and nothing was recomputed
+         */
+        public SubmitResult(String runId, RunRepository.Status status, boolean idempotentReplay) {
+            this.runId = runId;
+            this.status = status;
+            this.idempotentReplay = idempotentReplay;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public RunRepository.Status status() {
+            return status;
+        }
+
+        public boolean idempotentReplay() {
+            return idempotentReplay;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            SubmitResult other = (SubmitResult) object;
+            return Objects.equals(runId, other.runId)
+                    && Objects.equals(status, other.status)
+                    && idempotentReplay == other.idempotentReplay;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Objects.hashCode(status);
+            hash = 31 * hash + Boolean.hashCode(idempotentReplay);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "SubmitResult[runId=" + runId
+                    + ", status=" + status
+                    + ", idempotentReplay=" + idempotentReplay + ']';
+        }
+
     }
 
     /**
      * Result of a comparison.
-     *
-     * @param summary         per-coordinate outcome, totals and the SHA-256 of both sides
-     * @param differencesPath where the difference file was written; it contains only the header on a match
      */
-    record ReconcileOutcome(ShardedReconciler.Summary summary, String differencesPath) {
+    final class ReconcileOutcome {
+        private final ShardedReconciler.Summary summary;
+        private final String differencesPath;
+
+        /**
+         * @param summary         per-coordinate outcome, totals and the SHA-256 of both sides
+         * @param differencesPath where the difference file was written; it contains only the header on a match
+         */
+        public ReconcileOutcome(ShardedReconciler.Summary summary, String differencesPath) {
+            this.summary = summary;
+            this.differencesPath = differencesPath;
+        }
+
+        public ShardedReconciler.Summary summary() {
+            return summary;
+        }
+
+        public String differencesPath() {
+            return differencesPath;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            ReconcileOutcome other = (ReconcileOutcome) object;
+            return Objects.equals(summary, other.summary)
+                    && Objects.equals(differencesPath, other.differencesPath);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(summary);
+            hash = 31 * hash + Objects.hashCode(differencesPath);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "ReconcileOutcome[summary=" + summary
+                    + ", differencesPath=" + differencesPath + ']';
+        }
+
     }
 }

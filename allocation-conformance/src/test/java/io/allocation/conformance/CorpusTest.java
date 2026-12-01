@@ -14,9 +14,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -38,17 +40,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CorpusTest {
 
-    private static final List<String> ARTEFACTS = List.of(
+    private static final List<String> ARTEFACTS = Arrays.asList(
             "results.csv", "ledger.csv", "source_to_pool.csv", "reconciliation.csv", "lineage_links.csv");
 
-    private static final Path CORPUS = Path.of("src", "test", "resources", "corpus");
+    private static final Path CORPUS = Paths.get("src", "test", "resources", "corpus");
 
     @TestFactory
     Stream<DynamicTest> replaysEveryScenario() throws IOException {
         assertTrue(Files.isDirectory(CORPUS), "corpus directory missing: " + CORPUS.toAbsolutePath());
         List<Path> scenarios;
         try (Stream<Path> listing = Files.list(CORPUS)) {
-            scenarios = listing.filter(Files::isDirectory).sorted().toList();
+            scenarios = listing.filter(Files::isDirectory).sorted().collect(Collectors.toList());
         }
         assertTrue(scenarios.size() >= 30, "expected a substantial corpus, found " + scenarios.size());
         return scenarios.stream().map(dir -> DynamicTest.dynamicTest(dir.getFileName().toString(),
@@ -67,7 +69,7 @@ class CorpusTest {
     Stream<DynamicTest> replaysEveryScenarioWhenEveryStageSpills() throws IOException {
         List<Path> scenarios;
         try (Stream<Path> listing = Files.list(CORPUS)) {
-            scenarios = listing.filter(Files::isDirectory).sorted().toList();
+            scenarios = listing.filter(Files::isDirectory).sorted().collect(Collectors.toList());
         }
         Executor.Options spilled = Executor.Options.sequential().withMaxRowsInMemory(1);
         return scenarios.stream().map(dir -> DynamicTest.dynamicTest("spilled: " + dir.getFileName(),
@@ -113,7 +115,7 @@ class CorpusTest {
     }
 
     private static String expectedStatus(Path scenario) throws IOException {
-        String text = Files.readString(scenario.resolve("expect.json"), StandardCharsets.UTF_8);
+        String text = new String(Files.readAllBytes(scenario.resolve("expect.json")), StandardCharsets.UTF_8);
         JsonValue root = Json.parse(text);
         JsonFields fields = JsonFields.of(root, scenario.getFileName().toString());
         String status = fields.requireString("status");
@@ -153,7 +155,7 @@ class CorpusTest {
     Stream<DynamicTest> everyScenarioIsWellFormed() throws IOException {
         List<Path> scenarios;
         try (Stream<Path> listing = Files.list(CORPUS)) {
-            scenarios = listing.filter(Files::isDirectory).sorted().toList();
+            scenarios = listing.filter(Files::isDirectory).sorted().collect(Collectors.toList());
         }
         return scenarios.stream().map(dir -> DynamicTest.dynamicTest("well-formed: " + dir.getFileName(),
                 () -> {
@@ -178,7 +180,7 @@ class CorpusTest {
     Stream<DynamicTest> workerCountDoesNotChangeOutput() throws IOException {
         List<Path> scenarios;
         try (Stream<Path> listing = Files.list(CORPUS)) {
-            scenarios = listing.filter(Files::isDirectory).sorted().toList();
+            scenarios = listing.filter(Files::isDirectory).sorted().collect(Collectors.toList());
         }
         return scenarios.stream()
                 .filter(dir -> {

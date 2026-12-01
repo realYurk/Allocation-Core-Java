@@ -2,6 +2,7 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.Streams;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.exec.AllocationInput;
 import io.allocation.kernel.exec.CsvInput;
@@ -26,17 +27,16 @@ import io.allocation.kernel.spec.StageSpec;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,12 +46,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * The default service implementation: one rule, one input, one evidence chain.
@@ -59,10 +59,8 @@ import java.util.function.Consumer;
  * <p>Preview and full run share the same executor and therefore the same arithmetic — a preview that
  * agreed with a batch run because it was written twice would be an expensive way to learn nothing.
  *
- * <p>Concurrency is deliberate about two things. Runs execute on virtual threads, because each one is a
- * long CPU-and-IO task and pinning them to a small pool makes a queue look like a hang. Admission is
- * bounded by a semaphore, so a burst of submissions is refused with {@code ALLOC_007} instead of
- * growing an unbounded queue until the process dies.
+ * <p>Each admitted run gets its own platform thread on Java 8. The admission limit bounds the number
+ * of active runs. Further submissions are refused with {@code ALLOC_007}.
  *
  * <p>A run's evidence is written as it is produced, not collected and saved at the end: the sink forwards
  * each row to a {@link RunRepository.EvidenceWriter}, so the cost of a run is bounded by the rows the
@@ -73,7 +71,7 @@ import java.util.function.Consumer;
 public final class DefaultAllocationTemplate implements AllocationTemplate, AutoCloseable {
 
     /** JDK logger, so the kernel keeps its zero-dependency promise and a host can still see failures. */
-    private static final System.Logger LOG = System.getLogger(DefaultAllocationTemplate.class.getName());
+    private static final Logger LOG = Logger.getLogger(DefaultAllocationTemplate.class.getName());
 
     private final RunRepository repository;
     private final RuleResolver rules;
@@ -81,8 +79,10 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     private final Semaphore admission;
     private final Semaphore previewAdmission;
     private final PreviewLimits previewLimits;
-    private final ExecutorService workers;
     private final AllocationListener listener;
+    private final Object workerLifecycle = new Object();
+    private volatile boolean closed;
+    private long workerSequence;
 
     /** Local cancellation and progress exist only for runs holding an admission permit. */
     private final Map<String, LocalRun> localRuns = new ConcurrentHashMap<>();
@@ -127,8 +127,6 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         this.admission = new Semaphore(queueCapacity);
         this.previewLimits = Objects.requireNonNull(previewLimits, "previewLimits");
         this.previewAdmission = new Semaphore(previewLimits.maxConcurrent());
-        this.workers = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("allocation-run-", 0).factory());
         this.listener = listener == null ? AllocationListener.noop() : listener;
     }
 
@@ -160,7 +158,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         MemorySink sink = command.explain() ? MemorySink.resultsWithLedger() : MemorySink.resultsOnly();
         RunSummary summary = Executor.executePreview(plan, rule.sha256(), input, sink, previewLimits);
 
-        var decisions = command.explain() ? decisions(sink.ledger()) : Map.<TraceKey, RunSink.LedgerLine>of();
+        Map<TraceKey, RunSink.LedgerLine> decisions = command.explain() ? decisions(sink.ledger()) : Collections.<TraceKey, RunSink.LedgerLine>emptyMap();
         List<Preview.AllocatedLine> lines = allocatedLines(spec, sink.results(), decisions);
         return new Preview(lines, new Preview.Conservation(new Money(summary.inputAmount(), spec.precision()),
                 new Money(summary.outputAmount(), spec.precision()), summary.passed()), sink.warnings());
@@ -191,7 +189,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 return new SubmitResult(record.runId(), record.status(), true);
             }
         }
-        if (workers.isShutdown()) {
+        if (closed) {
             throw new AllocationException(ErrorCode.SERVICE_CLOSED, "allocation service is closed");
         }
         if (!admission.tryAcquire()) {
@@ -222,7 +220,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         notify(new AllocationListener.Submitted(pending.runId(), rule.code(), false,
                 System.currentTimeMillis()));
         try {
-            workers.execute(() -> {
+            startWorker(() -> {
                 try {
                     executeRun(pending, rule, plan, command, input, local);
                 } finally {
@@ -331,12 +329,12 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         AllocationSpec spec = specOf(record);
         long offset = (page - 1L) * size;
         int total = repository.resultCount(runId);
-        List<RunSink.ResultLine> rows = offset >= total ? List.of() : repository.resultsAtOffset(runId, offset, size);
+        List<RunSink.ResultLine> rows = offset >= total ? Collections.emptyList() : repository.resultsAtOffset(runId, offset, size);
         Set<String> targets = new LinkedHashSet<>();
         for (RunSink.ResultLine line : rows) {
             targets.add(line.coord().key());
         }
-        var decisions = targets.isEmpty() ? Map.<TraceKey, RunSink.LedgerLine>of()
+        Map<TraceKey, RunSink.LedgerLine> decisions = targets.isEmpty() ? Collections.<TraceKey, RunSink.LedgerLine>emptyMap()
                 : decisions(repository.linesForTargets(runId, targets));
         List<Preview.AllocatedLine> lines = allocatedLines(spec, rows, decisions);
         return new RunResult(runId, record.status(), lines, new Preview.Conservation(
@@ -360,7 +358,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         }
         String key = new Coord(members).key();
         List<Explain.Step> steps = new ArrayList<>();
-        for (RunSink.LedgerLine line : repository.linesForTargets(runId, Set.of(key))) {
+        for (RunSink.LedgerLine line : repository.linesForTargets(runId, Collections.singleton(key))) {
             if (!line.target().equals(key)) {
                 continue;
             }
@@ -383,9 +381,9 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
         Path runReports = workingDirectory.resolve("reconcile").resolve(command.runId());
         try {
-            var actual = new RepositoryAmountRows(repository, command.runId());
-            var reference = new CsvAmountRows(command.reference(), spec.dimensions(), spec.precision());
-            var summary = ShardedReconciler.compareVersioned(actual, reference, options, runReports);
+            RepositoryAmountRows actual = new RepositoryAmountRows(repository, command.runId());
+            CsvAmountRows reference = new CsvAmountRows(command.reference(), spec.dimensions(), spec.precision());
+            ShardedReconciler.Summary summary = ShardedReconciler.compareVersioned(actual, reference, options, runReports);
             return new ReconcileOutcome(summary, summary.differences().toString());
         } catch (IOException e) {
             throw new AllocationException(ErrorCode.INTERNAL,
@@ -395,7 +393,21 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
     @Override
     public void close() {
-        workers.shutdown();
+        synchronized (workerLifecycle) {
+            closed = true;
+        }
+    }
+
+    private void startWorker(Runnable task) {
+        synchronized (workerLifecycle) {
+            if (closed) {
+                throw new RejectedExecutionException("allocation service is closed");
+            }
+            // A fresh thread inherits the submitting host's context for this run only.
+            Thread worker = new Thread(task, "allocation-run-" + workerSequence++);
+            worker.setDaemon(true);
+            worker.start();
+        }
     }
 
     // ---------------------------------------------------------------- execution
@@ -437,7 +449,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                                                         RuntimeException failure) {
         RunPhase previous = local.phase.getAndSet(RunPhase.FINALIZING);
         if (previous == RunPhase.CANCEL_REQUESTED
-                || failure instanceof AllocationException allocationFailure && allocationFailure.code() == ErrorCode.CANCELLED) {
+                || failure instanceof AllocationException && ((AllocationException) failure).code() == ErrorCode.CANCELLED) {
             try {
                 long finishedAt = System.currentTimeMillis();
                 repository.update(pending.cancelled(finishedAt));
@@ -447,8 +459,8 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 failure = persistenceFailure;
             }
         }
-        ErrorCode code = failure instanceof AllocationException allocationFailure
-                ? allocationFailure.code() : ErrorCode.INTERNAL;
+        ErrorCode code = failure instanceof AllocationException
+                ? ((AllocationException) failure).code() : ErrorCode.INTERNAL;
         String message = failure instanceof AllocationException ? failure.getMessage() : failure.toString();
         return recordFailure(pending, code, truncate(message), failure) ? RunRepository.Status.FAILED : null;
     }
@@ -468,7 +480,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
         try {
             listener.on(event);
         } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING,
+            LOG.log(Level.WARNING,
                     "allocation listener failed on " + event.getClass().getSimpleName() + " for run "
                             + event.runId() + ": " + e, e);
         }
@@ -489,7 +501,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
             repository.update(pending.failed(code.code(), message, System.currentTimeMillis()));
             recorded = true;
         } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.ERROR,
+            LOG.log(Level.SEVERE,
                     "run " + pending.runId() + " failed with " + code.code() + " and could not be marked failed: " + e,
                     cause);
         }
@@ -515,11 +527,11 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     }
 
     private static AllocationInput inputFor(RuleResolver.RuleDocument rule, AllocationSpec spec, AmountSource source) {
-        if (source instanceof AmountSource.Csv csv) {
-            return CsvInput.of(csv.baseDirectory(), spec);
+        if (source instanceof AmountSource.Csv) {
+            return CsvInput.of(((AmountSource.Csv) source).baseDirectory(), spec);
         }
-        if (source instanceof AmountSource.Custom custom) {
-            return custom.input();
+        if (source instanceof AmountSource.Custom) {
+            return ((AmountSource.Custom) source).input();
         }
         AmountSource.InMemory memory = (AmountSource.InMemory) source;
         return previewInput(rule, spec, singleAmountDataset(spec), memory.rows());
@@ -552,7 +564,57 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
      * <p>Drivers still come from the rule's own datasets: a preview asks "what would this rule do with
      * these amounts", not "what would it do with made-up weights".
      */
-    private record PreviewInput(AllocationInput delegate, String dataset, List<Row> rows) implements AllocationInput {
+    private static final class PreviewInput implements AllocationInput {
+        private final AllocationInput delegate;
+        private final String dataset;
+        private final List<Row> rows;
+
+        private PreviewInput(AllocationInput delegate, String dataset, List<Row> rows) {
+            this.delegate = delegate;
+            this.dataset = dataset;
+            this.rows = rows;
+        }
+
+        public AllocationInput delegate() {
+            return delegate;
+        }
+
+        public String dataset() {
+            return dataset;
+        }
+
+        public List<Row> rows() {
+            return rows;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            PreviewInput other = (PreviewInput) object;
+            return Objects.equals(delegate, other.delegate)
+                    && Objects.equals(dataset, other.dataset)
+                    && Objects.equals(rows, other.rows);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(delegate);
+            hash = 31 * hash + Objects.hashCode(dataset);
+            hash = 31 * hash + Objects.hashCode(rows);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "PreviewInput[delegate=" + delegate
+                    + ", dataset=" + dataset
+                    + ", rows=" + rows + ']';
+        }
 
         @Override
         public List<Row> readAmounts(String name) {
@@ -577,7 +639,58 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
 
     // ---------------------------------------------------------------- explanation
 
-    private record TraceKey(String stage, String target, String rowId) {
+    private static final class TraceKey {
+        private final String stage;
+        private final String target;
+        private final String rowId;
+
+        private TraceKey(String stage, String target, String rowId) {
+            this.stage = stage;
+            this.target = target;
+            this.rowId = rowId;
+        }
+
+        public String stage() {
+            return stage;
+        }
+
+        public String target() {
+            return target;
+        }
+
+        public String rowId() {
+            return rowId;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            TraceKey other = (TraceKey) object;
+            return Objects.equals(stage, other.stage)
+                    && Objects.equals(target, other.target)
+                    && Objects.equals(rowId, other.rowId);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(stage);
+            hash = 31 * hash + Objects.hashCode(target);
+            hash = 31 * hash + Objects.hashCode(rowId);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "TraceKey[stage=" + stage
+                    + ", target=" + target
+                    + ", rowId=" + rowId + ']';
+        }
+
     }
 
     private static Map<TraceKey, RunSink.LedgerLine> decisions(List<RunSink.LedgerLine> ledger) {
@@ -701,7 +814,7 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                                         AllocationInput input) {
         StringBuilder sb = new StringBuilder(256);
         boolean csv = command.source() instanceof AmountSource.Csv;
-        PreviewInput memory = input instanceof PreviewInput rows ? rows : null;
+        PreviewInput memory = input instanceof PreviewInput ? (PreviewInput) input : null;
         if (!csv) {
             sb.append(memory == null ? "allocation-custom/2\n" : "allocation-memory/2\n");
         }
@@ -726,13 +839,13 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 Comparator.comparing(DriverField::dataset).thenComparing(DriverField::field));
         for (StageSpec stage : spec.stages()) {
             for (AllocationRule allocation : stage.allocations()) {
-                var reference = new DriverField(String.valueOf(allocation.driverDataset()),
+                DriverField reference = new DriverField(String.valueOf(allocation.driverDataset()),
                         String.valueOf(allocation.weightField()));
                 references.merge(reference,
                         stage.allocates() && allocation.isEnabled(), Boolean::logicalOr);
             }
         }
-        for (var entry : references.entrySet()) {
+        for (Map.Entry<DriverField, Boolean> entry : references.entrySet()) {
             String dataset = entry.getKey().dataset();
             String field = entry.getKey().field();
             String fingerprint = input.fingerprint(dataset, field);
@@ -761,7 +874,49 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
                 + options.retainResultLines() + "\n" + options.failOnMissingTarget());
     }
 
-    private record DriverField(String dataset, String field) {
+    private static final class DriverField {
+        private final String dataset;
+        private final String field;
+
+        private DriverField(String dataset, String field) {
+            this.dataset = dataset;
+            this.field = field;
+        }
+
+        public String dataset() {
+            return dataset;
+        }
+
+        public String field() {
+            return field;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            DriverField other = (DriverField) object;
+            return Objects.equals(dataset, other.dataset)
+                    && Objects.equals(field, other.field);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(dataset);
+            hash = 31 * hash + Objects.hashCode(field);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "DriverField[dataset=" + dataset
+                    + ", field=" + field + ']';
+        }
+
     }
 
     private static void appendRequestField(StringBuilder out, String value, boolean csv) {
@@ -796,12 +951,12 @@ public final class DefaultAllocationTemplate implements AllocationTemplate, Auto
     }
 
     private static String digestOf(DigestInput input) {
-        var digest = Digests.sha256();
-        try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+        MessageDigest digest = Digests.sha256();
+        try (DataOutputStream out = new DataOutputStream(new DigestOutputStream(Streams.discardOutput(), digest))) {
             input.writeTo(out);
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return Digests.hex(digest.digest());
     }
 }

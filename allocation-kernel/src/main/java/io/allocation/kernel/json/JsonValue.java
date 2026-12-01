@@ -1,10 +1,13 @@
 package io.allocation.kernel.json;
 
+import io.allocation.kernel.compat.ImmutableCollections;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Immutable JSON tree.
@@ -13,12 +16,41 @@ import java.util.Map;
  * amount; the rule format contains no floating-point numbers today, and the only correct way to keep
  * that invariant is to never convert.
  */
-public sealed interface JsonValue {
+public interface JsonValue {
 
     /** Object with insertion-ordered fields, so serialisation is reproducible. */
-    record Obj(Map<String, JsonValue> fields) implements JsonValue {
-        public Obj {
+    final class Obj implements JsonValue {
+        private final Map<String, JsonValue> fields;
+
+        public Obj(Map<String, JsonValue> fields) {
             fields = Collections.unmodifiableMap(new LinkedHashMap<>(fields));
+            this.fields = fields;
+        }
+
+        public Map<String, JsonValue> fields() {
+            return fields;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Obj other = (Obj) object;
+            return Objects.equals(fields, other.fields);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(fields);
+        }
+
+        @Override
+        public String toString() {
+            return "Obj[fields=" + fields + ']';
         }
 
         public boolean has(String name) {
@@ -35,9 +67,38 @@ public sealed interface JsonValue {
     }
 
     /** Array of values. */
-    record Arr(List<JsonValue> items) implements JsonValue {
-        public Arr {
-            items = List.copyOf(items);
+    final class Arr implements JsonValue {
+        private final List<JsonValue> items;
+
+        public Arr(List<JsonValue> items) {
+            items = ImmutableCollections.listCopy(items);
+            this.items = items;
+        }
+
+        public List<JsonValue> items() {
+            return items;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Arr other = (Arr) object;
+            return Objects.equals(items, other.items);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(items);
+        }
+
+        @Override
+        public String toString() {
+            return "Arr[items=" + items + ']';
         }
 
         public int size() {
@@ -50,15 +111,111 @@ public sealed interface JsonValue {
     }
 
     /** String, already unescaped. */
-    record Str(String value) implements JsonValue {
+    final class Str implements JsonValue {
+        private final String value;
+
+        public Str(String value) {
+            this.value = value;
+        }
+
+        public String value() {
+            return value;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Str other = (Str) object;
+            return Objects.equals(value, other.value);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return "Str[value=" + value + ']';
+        }
+
     }
 
     /** Number, retained as its original lexical form. */
-    record Num(String raw) implements JsonValue {
+    final class Num implements JsonValue {
+        private final String raw;
+
+        public Num(String raw) {
+            this.raw = raw;
+        }
+
+        public String raw() {
+            return raw;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Num other = (Num) object;
+            return Objects.equals(raw, other.raw);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(raw);
+        }
+
+        @Override
+        public String toString() {
+            return "Num[raw=" + raw + ']';
+        }
+
     }
 
     /** Boolean. */
-    record Bool(boolean value) implements JsonValue {
+    final class Bool implements JsonValue {
+        private final boolean value;
+
+        public Bool(boolean value) {
+            this.value = value;
+        }
+
+        public boolean value() {
+            return value;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Bool other = (Bool) object;
+            return value == other.value;
+        }
+
+        @Override
+        public int hashCode() {
+            return Boolean.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return "Bool[value=" + value + ']';
+        }
+
     }
 
     /** JSON {@code null}. */
@@ -76,7 +233,7 @@ public sealed interface JsonValue {
 
     /** Convenience factory for an empty object. */
     static Obj emptyObject() {
-        return new Obj(Map.of());
+        return new Obj(Collections.emptyMap());
     }
 
     /** Convenience factory for an array from varargs. */

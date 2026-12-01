@@ -2,6 +2,7 @@ package io.allocation.kernel.reconcile;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.json.Json;
 import io.allocation.kernel.json.JsonValue;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -48,12 +50,50 @@ public final class Reconciler {
     }
 
     /** Comparison settings. */
-    public record Options(long tolerance, DuplicatePolicy duplicates) {
+    public static final class Options {
+        private final long tolerance;
+        private final DuplicatePolicy duplicates;
 
-        public Options {
+        public Options(long tolerance, DuplicatePolicy duplicates) {
             if (tolerance < 0) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "tolerance must be nonnegative");
             }
+            this.tolerance = tolerance;
+            this.duplicates = duplicates;
+        }
+
+        public long tolerance() {
+            return tolerance;
+        }
+
+        public DuplicatePolicy duplicates() {
+            return duplicates;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Options other = (Options) object;
+            return tolerance == other.tolerance
+                    && Objects.equals(duplicates, other.duplicates);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(tolerance);
+            hash = 31 * hash + Objects.hashCode(duplicates);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Options[tolerance=" + tolerance
+                    + ", duplicates=" + duplicates + ']';
         }
 
         public static Options exact() {
@@ -81,16 +121,208 @@ public final class Reconciler {
     }
 
     /** One difference. Amounts are scaled by the rule precision. */
-    public record Difference(String key, String account, String coordinate,
-                             long expected, long actual, long delta, Kind kind) {
+    public static final class Difference {
+        private final String key;
+        private final String account;
+        private final String coordinate;
+        private final long expected;
+        private final long actual;
+        private final long delta;
+        private final Kind kind;
+
+        public Difference(
+                String key,
+                String account,
+                String coordinate,
+                long expected,
+                long actual,
+                long delta,
+                Kind kind) {
+            this.key = key;
+            this.account = account;
+            this.coordinate = coordinate;
+            this.expected = expected;
+            this.actual = actual;
+            this.delta = delta;
+            this.kind = kind;
+        }
+
+        public String key() {
+            return key;
+        }
+
+        public String account() {
+            return account;
+        }
+
+        public String coordinate() {
+            return coordinate;
+        }
+
+        public long expected() {
+            return expected;
+        }
+
+        public long actual() {
+            return actual;
+        }
+
+        public long delta() {
+            return delta;
+        }
+
+        public Kind kind() {
+            return kind;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Difference other = (Difference) object;
+            return Objects.equals(key, other.key)
+                    && Objects.equals(account, other.account)
+                    && Objects.equals(coordinate, other.coordinate)
+                    && expected == other.expected
+                    && actual == other.actual
+                    && delta == other.delta
+                    && Objects.equals(kind, other.kind);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(key);
+            hash = 31 * hash + Objects.hashCode(account);
+            hash = 31 * hash + Objects.hashCode(coordinate);
+            hash = 31 * hash + Long.hashCode(expected);
+            hash = 31 * hash + Long.hashCode(actual);
+            hash = 31 * hash + Long.hashCode(delta);
+            hash = 31 * hash + Objects.hashCode(kind);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Difference[key=" + key
+                    + ", account=" + account
+                    + ", coordinate=" + coordinate
+                    + ", expected=" + expected
+                    + ", actual=" + actual
+                    + ", delta=" + delta
+                    + ", kind=" + kind + ']';
+        }
+
     }
 
     /** Outcome of a comparison. */
-    public record Report(String status, long matched, long differed, long missing, long extra,
-                         long expectedTotal, long actualTotal, List<Difference> differences) {
+    public static final class Report {
+        private final String status;
+        private final long matched;
+        private final long differed;
+        private final long missing;
+        private final long extra;
+        private final long expectedTotal;
+        private final long actualTotal;
+        private final List<Difference> differences;
 
-        public Report {
-            differences = List.copyOf(differences);
+        public Report(
+                String status,
+                long matched,
+                long differed,
+                long missing,
+                long extra,
+                long expectedTotal,
+                long actualTotal,
+                List<Difference> differences) {
+            differences = ImmutableCollections.listCopy(differences);
+            this.status = status;
+            this.matched = matched;
+            this.differed = differed;
+            this.missing = missing;
+            this.extra = extra;
+            this.expectedTotal = expectedTotal;
+            this.actualTotal = actualTotal;
+            this.differences = differences;
+        }
+
+        public String status() {
+            return status;
+        }
+
+        public long matched() {
+            return matched;
+        }
+
+        public long differed() {
+            return differed;
+        }
+
+        public long missing() {
+            return missing;
+        }
+
+        public long extra() {
+            return extra;
+        }
+
+        public long expectedTotal() {
+            return expectedTotal;
+        }
+
+        public long actualTotal() {
+            return actualTotal;
+        }
+
+        public List<Difference> differences() {
+            return differences;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Report other = (Report) object;
+            return Objects.equals(status, other.status)
+                    && matched == other.matched
+                    && differed == other.differed
+                    && missing == other.missing
+                    && extra == other.extra
+                    && expectedTotal == other.expectedTotal
+                    && actualTotal == other.actualTotal
+                    && Objects.equals(differences, other.differences);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(status);
+            hash = 31 * hash + Long.hashCode(matched);
+            hash = 31 * hash + Long.hashCode(differed);
+            hash = 31 * hash + Long.hashCode(missing);
+            hash = 31 * hash + Long.hashCode(extra);
+            hash = 31 * hash + Long.hashCode(expectedTotal);
+            hash = 31 * hash + Long.hashCode(actualTotal);
+            hash = 31 * hash + Objects.hashCode(differences);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Report[status=" + status
+                    + ", matched=" + matched
+                    + ", differed=" + differed
+                    + ", missing=" + missing
+                    + ", extra=" + extra
+                    + ", expectedTotal=" + expectedTotal
+                    + ", actualTotal=" + actualTotal
+                    + ", differences=" + differences + ']';
         }
 
         public boolean matchedExactly() {
@@ -221,15 +453,79 @@ public final class Reconciler {
     }
 
     private static int indexOf(Kind kind) {
-        return switch (kind) {
-            case DIFFERENT -> 0;
-            case MISSING -> 1;
-            case EXTRA -> 2;
-        };
+        switch (kind) {
+            case DIFFERENT:
+                return 0;
+            case MISSING:
+                return 1;
+            case EXTRA:
+                return 2;
+            default:
+                throw new AssertionError(kind);
+        }
     }
 
     /** One account's share of the differences. */
-    public record Account(String account, long differed, long missing, long extra) {
+    public static final class Account {
+        private final String account;
+        private final long differed;
+        private final long missing;
+        private final long extra;
+
+        public Account(String account, long differed, long missing, long extra) {
+            this.account = account;
+            this.differed = differed;
+            this.missing = missing;
+            this.extra = extra;
+        }
+
+        public String account() {
+            return account;
+        }
+
+        public long differed() {
+            return differed;
+        }
+
+        public long missing() {
+            return missing;
+        }
+
+        public long extra() {
+            return extra;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Account other = (Account) object;
+            return Objects.equals(account, other.account)
+                    && differed == other.differed
+                    && missing == other.missing
+                    && extra == other.extra;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(account);
+            hash = 31 * hash + Long.hashCode(differed);
+            hash = 31 * hash + Long.hashCode(missing);
+            hash = 31 * hash + Long.hashCode(extra);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Account[account=" + account
+                    + ", differed=" + differed
+                    + ", missing=" + missing
+                    + ", extra=" + extra + ']';
+        }
 
         public long total() {
             return differed + missing + extra;
@@ -252,7 +548,7 @@ public final class Reconciler {
             }
             return Utf8Order.compare(a.coordinate(), b.coordinate());
         });
-        return sorted.size() <= limit ? sorted : List.copyOf(sorted.subList(0, limit));
+        return sorted.size() <= limit ? sorted : ImmutableCollections.listCopy(sorted.subList(0, limit));
     }
 
     /** Renders a report as delimited text, using the reference column names. */
@@ -310,18 +606,21 @@ public final class Reconciler {
         } catch (RuntimeException e) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "malformed coordinate key " + key, e);
         }
-        if (!(value instanceof JsonValue.Arr array) || array.items().size() != expected) {
+        JsonValue.Arr array = value instanceof JsonValue.Arr ? (JsonValue.Arr) value : null;
+        int actual = array == null ? -1 : array.size();
+        if (actual != expected) {
             throw new AllocationException(ErrorCode.RULE_INVALID,
-                    "coordinate key has " + (value instanceof JsonValue.Arr a ? a.items().size() : -1)
+                    "coordinate key has " + actual
                             + " members, expected " + expected + ": " + key);
         }
         String[] members = new String[expected];
         for (int i = 0; i < expected; i++) {
-            if (!(array.items().get(i) instanceof JsonValue.Str s)) {
+            JsonValue item = array.at(i);
+            if (!(item instanceof JsonValue.Str)) {
                 throw new AllocationException(ErrorCode.RULE_INVALID,
                         "coordinate member " + i + " is not a string in " + key);
             }
-            members[i] = s.value();
+            members[i] = ((JsonValue.Str) item).value();
         }
         return members;
     }

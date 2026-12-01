@@ -2,6 +2,8 @@ package io.allocation.kernel.reconcile;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
+import io.allocation.kernel.compat.TextFiles;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.io.CsvWriter;
@@ -22,16 +24,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Coordinate-level reconciliation that does not hold either side in memory.
@@ -84,10 +88,21 @@ public final class ShardedReconciler {
     // ---------------------------------------------------------------- options
 
     /** Comparison settings. */
-    public record Options(int shards, long tolerance, Reconciler.DuplicatePolicy duplicates, int top,
-                          int precision, List<String> dimensions) {
+    public static final class Options {
+        private final int shards;
+        private final long tolerance;
+        private final Reconciler.DuplicatePolicy duplicates;
+        private final int top;
+        private final int precision;
+        private final List<String> dimensions;
 
-        public Options {
+        public Options(
+                int shards,
+                long tolerance,
+                Reconciler.DuplicatePolicy duplicates,
+                int top,
+                int precision,
+                List<String> dimensions) {
             if (shards < 1 || shards > 4_096) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "shards must be 1..4096, got " + shards);
             }
@@ -101,13 +116,81 @@ public final class ShardedReconciler {
             if (precision < 0 || precision > 6) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "precision must be 0..6, got " + precision);
             }
-            dimensions = List.copyOf(dimensions);
+            dimensions = ImmutableCollections.listCopy(dimensions);
             if (dimensions.isEmpty()) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "at least one dimension is required");
             }
             if (dimensions.stream().distinct().count() != dimensions.size()) {
                 throw new AllocationException(ErrorCode.RULE_INVALID, "dimensions must be distinct: " + dimensions);
             }
+            this.shards = shards;
+            this.tolerance = tolerance;
+            this.duplicates = duplicates;
+            this.top = top;
+            this.precision = precision;
+            this.dimensions = dimensions;
+        }
+
+        public int shards() {
+            return shards;
+        }
+
+        public long tolerance() {
+            return tolerance;
+        }
+
+        public Reconciler.DuplicatePolicy duplicates() {
+            return duplicates;
+        }
+
+        public int top() {
+            return top;
+        }
+
+        public int precision() {
+            return precision;
+        }
+
+        public List<String> dimensions() {
+            return dimensions;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Options other = (Options) object;
+            return shards == other.shards
+                    && tolerance == other.tolerance
+                    && Objects.equals(duplicates, other.duplicates)
+                    && top == other.top
+                    && precision == other.precision
+                    && Objects.equals(dimensions, other.dimensions);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(shards);
+            hash = 31 * hash + Long.hashCode(tolerance);
+            hash = 31 * hash + Objects.hashCode(duplicates);
+            hash = 31 * hash + Integer.hashCode(top);
+            hash = 31 * hash + Integer.hashCode(precision);
+            hash = 31 * hash + Objects.hashCode(dimensions);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Options[shards=" + shards
+                    + ", tolerance=" + tolerance
+                    + ", duplicates=" + duplicates
+                    + ", top=" + top
+                    + ", precision=" + precision
+                    + ", dimensions=" + dimensions + ']';
         }
 
         public static Options of(List<String> dimensions, int precision) {
@@ -135,12 +218,163 @@ public final class ShardedReconciler {
     // ---------------------------------------------------------------- results
 
     /** One difference, with amounts already formatted at the rule's precision. */
-    public record Difference(String kind, String account, String coordinate,
-                             String referenceAmount, String actualAmount, String delta) {
+    public static final class Difference {
+        private final String kind;
+        private final String account;
+        private final String coordinate;
+        private final String referenceAmount;
+        private final String actualAmount;
+        private final String delta;
+
+        public Difference(
+                String kind,
+                String account,
+                String coordinate,
+                String referenceAmount,
+                String actualAmount,
+                String delta) {
+            this.kind = kind;
+            this.account = account;
+            this.coordinate = coordinate;
+            this.referenceAmount = referenceAmount;
+            this.actualAmount = actualAmount;
+            this.delta = delta;
+        }
+
+        public String kind() {
+            return kind;
+        }
+
+        public String account() {
+            return account;
+        }
+
+        public String coordinate() {
+            return coordinate;
+        }
+
+        public String referenceAmount() {
+            return referenceAmount;
+        }
+
+        public String actualAmount() {
+            return actualAmount;
+        }
+
+        public String delta() {
+            return delta;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Difference other = (Difference) object;
+            return Objects.equals(kind, other.kind)
+                    && Objects.equals(account, other.account)
+                    && Objects.equals(coordinate, other.coordinate)
+                    && Objects.equals(referenceAmount, other.referenceAmount)
+                    && Objects.equals(actualAmount, other.actualAmount)
+                    && Objects.equals(delta, other.delta);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(kind);
+            hash = 31 * hash + Objects.hashCode(account);
+            hash = 31 * hash + Objects.hashCode(coordinate);
+            hash = 31 * hash + Objects.hashCode(referenceAmount);
+            hash = 31 * hash + Objects.hashCode(actualAmount);
+            hash = 31 * hash + Objects.hashCode(delta);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Difference[kind=" + kind
+                    + ", account=" + account
+                    + ", coordinate=" + coordinate
+                    + ", referenceAmount=" + referenceAmount
+                    + ", actualAmount=" + actualAmount
+                    + ", delta=" + delta + ']';
+        }
+
     }
 
     /** Per-account outcome counts. */
-    public record Account(String account, long matched, long differed, long missing, long extra) {
+    public static final class Account {
+        private final String account;
+        private final long matched;
+        private final long differed;
+        private final long missing;
+        private final long extra;
+
+        public Account(String account, long matched, long differed, long missing, long extra) {
+            this.account = account;
+            this.matched = matched;
+            this.differed = differed;
+            this.missing = missing;
+            this.extra = extra;
+        }
+
+        public String account() {
+            return account;
+        }
+
+        public long matched() {
+            return matched;
+        }
+
+        public long differed() {
+            return differed;
+        }
+
+        public long missing() {
+            return missing;
+        }
+
+        public long extra() {
+            return extra;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Account other = (Account) object;
+            return Objects.equals(account, other.account)
+                    && matched == other.matched
+                    && differed == other.differed
+                    && missing == other.missing
+                    && extra == other.extra;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(account);
+            hash = 31 * hash + Long.hashCode(matched);
+            hash = 31 * hash + Long.hashCode(differed);
+            hash = 31 * hash + Long.hashCode(missing);
+            hash = 31 * hash + Long.hashCode(extra);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Account[account=" + account
+                    + ", matched=" + matched
+                    + ", differed=" + differed
+                    + ", missing=" + missing
+                    + ", extra=" + extra + ']';
+        }
 
         public long differences() {
             return differed + missing + extra;
@@ -149,20 +383,226 @@ public final class ShardedReconciler {
 
     /**
      * What the comparison found.
-     *
-     * @param top          the largest differences, ordered by magnitude then coordinate
-     * @param differences  the published difference file, or {@code null} when nothing was published
      */
-    public record Summary(String status, long matched, long differed, long missing, long extra,
-                          long actualRows, long referenceRows, long actualDuplicateRows,
-                          long referenceDuplicateRows, String actualTotal, String referenceTotal,
-                          String actualSha256, String referenceSha256, int shards, int partitionCount,
-                          List<Account> accounts, List<Difference> top, Path differences,
-                          long elapsedMillis) {
+    public static final class Summary {
+        private final String status;
+        private final long matched;
+        private final long differed;
+        private final long missing;
+        private final long extra;
+        private final long actualRows;
+        private final long referenceRows;
+        private final long actualDuplicateRows;
+        private final long referenceDuplicateRows;
+        private final String actualTotal;
+        private final String referenceTotal;
+        private final String actualSha256;
+        private final String referenceSha256;
+        private final int shards;
+        private final int partitionCount;
+        private final List<Account> accounts;
+        private final List<Difference> top;
+        private final Path differences;
+        private final long elapsedMillis;
 
-        public Summary {
-            accounts = List.copyOf(accounts);
-            top = List.copyOf(top);
+        /**
+         * @param top          the largest differences, ordered by magnitude then coordinate
+         * @param differences  the published difference file, or {@code null} when nothing was published
+         */
+        public Summary(
+                String status,
+                long matched,
+                long differed,
+                long missing,
+                long extra,
+                long actualRows,
+                long referenceRows,
+                long actualDuplicateRows,
+                long referenceDuplicateRows,
+                String actualTotal,
+                String referenceTotal,
+                String actualSha256,
+                String referenceSha256,
+                int shards,
+                int partitionCount,
+                List<Account> accounts,
+                List<Difference> top,
+                Path differences,
+                long elapsedMillis) {
+            accounts = ImmutableCollections.listCopy(accounts);
+            top = ImmutableCollections.listCopy(top);
+            this.status = status;
+            this.matched = matched;
+            this.differed = differed;
+            this.missing = missing;
+            this.extra = extra;
+            this.actualRows = actualRows;
+            this.referenceRows = referenceRows;
+            this.actualDuplicateRows = actualDuplicateRows;
+            this.referenceDuplicateRows = referenceDuplicateRows;
+            this.actualTotal = actualTotal;
+            this.referenceTotal = referenceTotal;
+            this.actualSha256 = actualSha256;
+            this.referenceSha256 = referenceSha256;
+            this.shards = shards;
+            this.partitionCount = partitionCount;
+            this.accounts = accounts;
+            this.top = top;
+            this.differences = differences;
+            this.elapsedMillis = elapsedMillis;
+        }
+
+        public String status() {
+            return status;
+        }
+
+        public long matched() {
+            return matched;
+        }
+
+        public long differed() {
+            return differed;
+        }
+
+        public long missing() {
+            return missing;
+        }
+
+        public long extra() {
+            return extra;
+        }
+
+        public long actualRows() {
+            return actualRows;
+        }
+
+        public long referenceRows() {
+            return referenceRows;
+        }
+
+        public long actualDuplicateRows() {
+            return actualDuplicateRows;
+        }
+
+        public long referenceDuplicateRows() {
+            return referenceDuplicateRows;
+        }
+
+        public String actualTotal() {
+            return actualTotal;
+        }
+
+        public String referenceTotal() {
+            return referenceTotal;
+        }
+
+        public String actualSha256() {
+            return actualSha256;
+        }
+
+        public String referenceSha256() {
+            return referenceSha256;
+        }
+
+        public int shards() {
+            return shards;
+        }
+
+        public int partitionCount() {
+            return partitionCount;
+        }
+
+        public List<Account> accounts() {
+            return accounts;
+        }
+
+        public List<Difference> top() {
+            return top;
+        }
+
+        public Path differences() {
+            return differences;
+        }
+
+        public long elapsedMillis() {
+            return elapsedMillis;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Summary other = (Summary) object;
+            return Objects.equals(status, other.status)
+                    && matched == other.matched
+                    && differed == other.differed
+                    && missing == other.missing
+                    && extra == other.extra
+                    && actualRows == other.actualRows
+                    && referenceRows == other.referenceRows
+                    && actualDuplicateRows == other.actualDuplicateRows
+                    && referenceDuplicateRows == other.referenceDuplicateRows
+                    && Objects.equals(actualTotal, other.actualTotal)
+                    && Objects.equals(referenceTotal, other.referenceTotal)
+                    && Objects.equals(actualSha256, other.actualSha256)
+                    && Objects.equals(referenceSha256, other.referenceSha256)
+                    && shards == other.shards
+                    && partitionCount == other.partitionCount
+                    && Objects.equals(accounts, other.accounts)
+                    && Objects.equals(top, other.top)
+                    && Objects.equals(differences, other.differences)
+                    && elapsedMillis == other.elapsedMillis;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(status);
+            hash = 31 * hash + Long.hashCode(matched);
+            hash = 31 * hash + Long.hashCode(differed);
+            hash = 31 * hash + Long.hashCode(missing);
+            hash = 31 * hash + Long.hashCode(extra);
+            hash = 31 * hash + Long.hashCode(actualRows);
+            hash = 31 * hash + Long.hashCode(referenceRows);
+            hash = 31 * hash + Long.hashCode(actualDuplicateRows);
+            hash = 31 * hash + Long.hashCode(referenceDuplicateRows);
+            hash = 31 * hash + Objects.hashCode(actualTotal);
+            hash = 31 * hash + Objects.hashCode(referenceTotal);
+            hash = 31 * hash + Objects.hashCode(actualSha256);
+            hash = 31 * hash + Objects.hashCode(referenceSha256);
+            hash = 31 * hash + Integer.hashCode(shards);
+            hash = 31 * hash + Integer.hashCode(partitionCount);
+            hash = 31 * hash + Objects.hashCode(accounts);
+            hash = 31 * hash + Objects.hashCode(top);
+            hash = 31 * hash + Objects.hashCode(differences);
+            hash = 31 * hash + Long.hashCode(elapsedMillis);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Summary[status=" + status
+                    + ", matched=" + matched
+                    + ", differed=" + differed
+                    + ", missing=" + missing
+                    + ", extra=" + extra
+                    + ", actualRows=" + actualRows
+                    + ", referenceRows=" + referenceRows
+                    + ", actualDuplicateRows=" + actualDuplicateRows
+                    + ", referenceDuplicateRows=" + referenceDuplicateRows
+                    + ", actualTotal=" + actualTotal
+                    + ", referenceTotal=" + referenceTotal
+                    + ", actualSha256=" + actualSha256
+                    + ", referenceSha256=" + referenceSha256
+                    + ", shards=" + shards
+                    + ", partitionCount=" + partitionCount
+                    + ", accounts=" + accounts
+                    + ", top=" + top
+                    + ", differences=" + differences
+                    + ", elapsedMillis=" + elapsedMillis + ']';
         }
 
         public boolean matchedExactly() {
@@ -227,7 +667,7 @@ public final class ShardedReconciler {
             throw new AllocationException(ErrorCode.RULE_INVALID, "report directory already exists: " + target);
         }
         Path parent = target != null ? target.getParent()
-                : versionedParent != null ? versionedParent : Path.of(System.getProperty("java.io.tmpdir"));
+                : versionedParent != null ? versionedParent : Paths.get(System.getProperty("java.io.tmpdir"));
         if (parent == null) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "report directory needs a parent: " + target);
         }
@@ -271,7 +711,67 @@ public final class ShardedReconciler {
     // ---------------------------------------------------------------- pass 1
 
     /** Per-side totals gathered while partitioning. */
-    private record Side(long rows, BigInteger total, String sha256, boolean rowDigest) {
+    private static final class Side {
+        private final long rows;
+        private final BigInteger total;
+        private final String sha256;
+        private final boolean rowDigest;
+
+        private Side(long rows, BigInteger total, String sha256, boolean rowDigest) {
+            this.rows = rows;
+            this.total = total;
+            this.sha256 = sha256;
+            this.rowDigest = rowDigest;
+        }
+
+        public long rows() {
+            return rows;
+        }
+
+        public BigInteger total() {
+            return total;
+        }
+
+        public String sha256() {
+            return sha256;
+        }
+
+        public boolean rowDigest() {
+            return rowDigest;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Side other = (Side) object;
+            return rows == other.rows
+                    && Objects.equals(total, other.total)
+                    && Objects.equals(sha256, other.sha256)
+                    && rowDigest == other.rowDigest;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(rows);
+            hash = 31 * hash + Objects.hashCode(total);
+            hash = 31 * hash + Objects.hashCode(sha256);
+            hash = 31 * hash + Boolean.hashCode(rowDigest);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Side[rows=" + rows
+                    + ", total=" + total
+                    + ", sha256=" + sha256
+                    + ", rowDigest=" + rowDigest + ']';
+        }
+
     }
 
     /**
@@ -339,7 +839,7 @@ public final class ShardedReconciler {
         });
         String sourceDigest = rows.digest();
         return sourceDigest == null && rowDigest != null
-                ? new Side(count[0], total[0], HexFormat.of().formatHex(rowDigest.digest()), true)
+                ? new Side(count[0], total[0], Digests.hex(rowDigest.digest()), true)
                 : new Side(count[0], total[0], sourceDigest, false);
     }
 
@@ -376,9 +876,120 @@ public final class ShardedReconciler {
 
     // ---------------------------------------------------------------- pass 2
 
-    private record Comparison(long matched, long differed, long missing, long extra,
-                              long actualDuplicates, long referenceDuplicates,
-                              List<Account> accounts, List<Difference> top, String differencesSha256) {
+    private static final class Comparison {
+        private final long matched;
+        private final long differed;
+        private final long missing;
+        private final long extra;
+        private final long actualDuplicates;
+        private final long referenceDuplicates;
+        private final List<Account> accounts;
+        private final List<Difference> top;
+        private final String differencesSha256;
+
+        private Comparison(
+                long matched,
+                long differed,
+                long missing,
+                long extra,
+                long actualDuplicates,
+                long referenceDuplicates,
+                List<Account> accounts,
+                List<Difference> top,
+                String differencesSha256) {
+            this.matched = matched;
+            this.differed = differed;
+            this.missing = missing;
+            this.extra = extra;
+            this.actualDuplicates = actualDuplicates;
+            this.referenceDuplicates = referenceDuplicates;
+            this.accounts = accounts;
+            this.top = top;
+            this.differencesSha256 = differencesSha256;
+        }
+
+        public long matched() {
+            return matched;
+        }
+
+        public long differed() {
+            return differed;
+        }
+
+        public long missing() {
+            return missing;
+        }
+
+        public long extra() {
+            return extra;
+        }
+
+        public long actualDuplicates() {
+            return actualDuplicates;
+        }
+
+        public long referenceDuplicates() {
+            return referenceDuplicates;
+        }
+
+        public List<Account> accounts() {
+            return accounts;
+        }
+
+        public List<Difference> top() {
+            return top;
+        }
+
+        public String differencesSha256() {
+            return differencesSha256;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Comparison other = (Comparison) object;
+            return matched == other.matched
+                    && differed == other.differed
+                    && missing == other.missing
+                    && extra == other.extra
+                    && actualDuplicates == other.actualDuplicates
+                    && referenceDuplicates == other.referenceDuplicates
+                    && Objects.equals(accounts, other.accounts)
+                    && Objects.equals(top, other.top)
+                    && Objects.equals(differencesSha256, other.differencesSha256);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(matched);
+            hash = 31 * hash + Long.hashCode(differed);
+            hash = 31 * hash + Long.hashCode(missing);
+            hash = 31 * hash + Long.hashCode(extra);
+            hash = 31 * hash + Long.hashCode(actualDuplicates);
+            hash = 31 * hash + Long.hashCode(referenceDuplicates);
+            hash = 31 * hash + Objects.hashCode(accounts);
+            hash = 31 * hash + Objects.hashCode(top);
+            hash = 31 * hash + Objects.hashCode(differencesSha256);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Comparison[matched=" + matched
+                    + ", differed=" + differed
+                    + ", missing=" + missing
+                    + ", extra=" + extra
+                    + ", actualDuplicates=" + actualDuplicates
+                    + ", referenceDuplicates=" + referenceDuplicates
+                    + ", accounts=" + accounts
+                    + ", top=" + top
+                    + ", differencesSha256=" + differencesSha256 + ']';
+        }
 
         String status() {
             return differed == 0 && missing == 0 && extra == 0 ? "MATCH" : "DIFFERENCES";
@@ -497,10 +1108,52 @@ public final class ShardedReconciler {
      * memory too. Each input is already sorted, so a heap of cursors produces the global order.
      */
     private static String mergeInCoordinateOrder(List<Path> parts, Path out) throws IOException {
-        record Cursor(StreamingCsvReader reader, List<String> row) {
+        final class Cursor {
+            private final StreamingCsvReader reader;
+            private final List<String> row;
+
+            Cursor(StreamingCsvReader reader, List<String> row) {
+                this.reader = reader;
+                this.row = row;
+            }
+
+            public StreamingCsvReader reader() {
+                return reader;
+            }
+
+            public List<String> row() {
+                return row;
+            }
+
+            @Override
+            public boolean equals(Object object) {
+                if (this == object) {
+                    return true;
+                }
+                if (object == null || getClass() != object.getClass()) {
+                    return false;
+                }
+                Cursor other = (Cursor) object;
+                return Objects.equals(reader, other.reader)
+                        && Objects.equals(row, other.row);
+            }
+
+            @Override
+            public int hashCode() {
+                int hash = Objects.hashCode(reader);
+                hash = 31 * hash + Objects.hashCode(row);
+                return hash;
+            }
+
+            @Override
+            public String toString() {
+                return "Cursor[reader=" + reader
+                        + ", row=" + row + ']';
+            }
+
         }
         PriorityQueue<Cursor> heap = new PriorityQueue<>(
-                (a, b) -> Utf8Order.compare(a.row().getFirst(), b.row().getFirst()));
+                (a, b) -> Utf8Order.compare(a.row().get(0), b.row().get(0)));
         List<StreamingCsvReader> readers = new ArrayList<>(parts.size());
         MessageDigest digest = Digests.sha256();
         try (OutputStream output = Files.newOutputStream(out);
@@ -531,7 +1184,7 @@ public final class ShardedReconciler {
                 reader.close();
             }
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return Digests.hex(digest.digest());
     }
 
     /** Running totals plus the per-account breakdown a controller actually asks for. */
@@ -583,7 +1236,58 @@ public final class ShardedReconciler {
      * candidates; the worst of them is evicted when a better one arrives.
      */
     private static final class Top {
-        private record RankedDifference(String key, BigInteger magnitude, Difference difference) {
+        private static final class RankedDifference {
+            private final String key;
+            private final BigInteger magnitude;
+            private final Difference difference;
+
+            private RankedDifference(String key, BigInteger magnitude, Difference difference) {
+                this.key = key;
+                this.magnitude = magnitude;
+                this.difference = difference;
+            }
+
+            public String key() {
+                return key;
+            }
+
+            public BigInteger magnitude() {
+                return magnitude;
+            }
+
+            public Difference difference() {
+                return difference;
+            }
+
+            @Override
+            public boolean equals(Object object) {
+                if (this == object) {
+                    return true;
+                }
+                if (object == null || getClass() != object.getClass()) {
+                    return false;
+                }
+                RankedDifference other = (RankedDifference) object;
+                return Objects.equals(key, other.key)
+                        && Objects.equals(magnitude, other.magnitude)
+                        && Objects.equals(difference, other.difference);
+            }
+
+            @Override
+            public int hashCode() {
+                int hash = Objects.hashCode(key);
+                hash = 31 * hash + Objects.hashCode(magnitude);
+                hash = 31 * hash + Objects.hashCode(difference);
+                return hash;
+            }
+
+            @Override
+            public String toString() {
+                return "RankedDifference[key=" + key
+                        + ", magnitude=" + magnitude
+                        + ", difference=" + difference + ']';
+            }
+
         }
 
         private static final Comparator<RankedDifference> BEST_FIRST = Comparator
@@ -611,7 +1315,7 @@ public final class ShardedReconciler {
         }
 
         List<Difference> ordered() {
-            return heap.stream().sorted(BEST_FIRST).map(RankedDifference::difference).toList();
+            return heap.stream().sorted(BEST_FIRST).map(RankedDifference::difference).collect(ImmutableCollections.toImmutableList());
         }
     }
 
@@ -719,7 +1423,7 @@ public final class ShardedReconciler {
         Path summary = target.resolve(SUMMARY_FILE);
         Path differences = target.resolve(DIFFERENCES_FILE);
         if (!Files.isRegularFile(summary) || !Files.isRegularFile(differences)
-                || Files.mismatch(summary, scratch.resolve(SUMMARY_FILE)) != -1
+                || !TextFiles.sameBytes(summary, scratch.resolve(SUMMARY_FILE))
                 || !differencesSha256.equals(Digests.sha256Hex(differences))) {
             throw new IOException("published reconciliation report does not match its evidence: " + target);
         }
@@ -759,8 +1463,8 @@ public final class ShardedReconciler {
             if (!Files.exists(directory)) {
                 return;
             }
-            try (var entries = Files.list(directory)) {
-                for (Path entry : entries.toList()) {
+            try (Stream<Path> entries = Files.list(directory)) {
+                for (Path entry : entries.collect(ImmutableCollections.toImmutableList())) {
                     Files.deleteIfExists(entry);
                 }
             }

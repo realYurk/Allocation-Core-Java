@@ -65,12 +65,22 @@ public final class Json {
         for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
             switch (c) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
+                case '"':
+                    out.append("\\\"");
+                    break;
+                case '\\':
+                    out.append("\\\\");
+                    break;
+                case '\n':
+                    out.append("\\n");
+                    break;
+                case '\r':
+                    out.append("\\r");
+                    break;
+                case '\t':
+                    out.append("\\t");
+                    break;
+                default: {
                     if (c < 0x20 || c == '<' || c == '>' || c == '&') {
                         appendUnicodeEscape(out, c);
                     } else if (Character.isSurrogate(c)) {
@@ -86,6 +96,7 @@ public final class Json {
                     } else {
                         out.append(c);
                     }
+                    break;
                 }
             }
         }
@@ -109,50 +120,58 @@ public final class Json {
     }
 
     private static void writeValue(StringBuilder out, JsonValue value, int indentWidth, int depth) {
-        switch (value) {
-            case JsonValue.Null ignored -> out.append("null");
-            case JsonValue.Bool b -> out.append(b.value());
-            case JsonValue.Num n -> out.append(n.raw());
-            case JsonValue.Str s -> writeString(out, s.value());
-            case JsonValue.Arr a -> {
-                if (a.items().isEmpty()) {
-                    out.append("[]");
-                    return;
-                }
-                out.append('[');
-                for (int i = 0; i < a.items().size(); i++) {
-                    if (i > 0) {
-                        out.append(',');
-                    }
-                    newline(out, indentWidth, depth + 1);
-                    writeValue(out, a.items().get(i), indentWidth, depth + 1);
-                }
-                newline(out, indentWidth, depth);
-                out.append(']');
+        if (value instanceof JsonValue.Null) {
+            out.append("null");
+        } else if (value instanceof JsonValue.Bool) {
+            JsonValue.Bool b = (JsonValue.Bool) value;
+            out.append(b.value());
+        } else if (value instanceof JsonValue.Num) {
+            JsonValue.Num n = (JsonValue.Num) value;
+            out.append(n.raw());
+        } else if (value instanceof JsonValue.Str) {
+            JsonValue.Str s = (JsonValue.Str) value;
+            writeString(out, s.value());
+        } else if (value instanceof JsonValue.Arr) {
+            JsonValue.Arr a = (JsonValue.Arr) value;
+            if (a.items().isEmpty()) {
+                out.append("[]");
+                return;
             }
-            case JsonValue.Obj o -> {
-                if (o.fields().isEmpty()) {
-                    out.append("{}");
-                    return;
+            out.append('[');
+            for (int i = 0; i < a.items().size(); i++) {
+                if (i > 0) {
+                    out.append(',');
                 }
-                out.append('{');
-                boolean first = true;
-                for (Map.Entry<String, JsonValue> entry : o.fields().entrySet()) {
-                    if (!first) {
-                        out.append(',');
-                    }
-                    first = false;
-                    newline(out, indentWidth, depth + 1);
-                    writeString(out, entry.getKey());
-                    out.append(':');
-                    if (indentWidth >= 0) {
-                        out.append(' ');
-                    }
-                    writeValue(out, entry.getValue(), indentWidth, depth + 1);
-                }
-                newline(out, indentWidth, depth);
-                out.append('}');
+                newline(out, indentWidth, depth + 1);
+                writeValue(out, a.items().get(i), indentWidth, depth + 1);
             }
+            newline(out, indentWidth, depth);
+            out.append(']');
+        } else if (value instanceof JsonValue.Obj) {
+            JsonValue.Obj o = (JsonValue.Obj) value;
+            if (o.fields().isEmpty()) {
+                out.append("{}");
+                return;
+            }
+            out.append('{');
+            boolean first = true;
+            for (Map.Entry<String, JsonValue> entry : o.fields().entrySet()) {
+                if (!first) {
+                    out.append(',');
+                }
+                first = false;
+                newline(out, indentWidth, depth + 1);
+                writeString(out, entry.getKey());
+                out.append(':');
+                if (indentWidth >= 0) {
+                    out.append(' ');
+                }
+                writeValue(out, entry.getValue(), indentWidth, depth + 1);
+            }
+            newline(out, indentWidth, depth);
+            out.append('}');
+        } else {
+            throw new IllegalArgumentException("unsupported JSON value type: " + value.getClass());
         }
     }
 
@@ -204,15 +223,22 @@ public final class Json {
                 throw error("unexpected end of input");
             }
             char c = text.charAt(pos);
-            return switch (c) {
-                case '{' -> parseObject(depth);
-                case '[' -> parseArray(depth);
-                case '"' -> new JsonValue.Str(parseString());
-                case 't' -> parseKeyword("true", new JsonValue.Bool(true));
-                case 'f' -> parseKeyword("false", new JsonValue.Bool(false));
-                case 'n' -> parseKeyword("null", JsonValue.Null.INSTANCE);
-                default -> parseNumber();
-            };
+            switch (c) {
+                case '{':
+                    return parseObject(depth);
+                case '[':
+                    return parseArray(depth);
+                case '"':
+                    return new JsonValue.Str(parseString());
+                case 't':
+                    return parseKeyword("true", new JsonValue.Bool(true));
+                case 'f':
+                    return parseKeyword("false", new JsonValue.Bool(false));
+                case 'n':
+                    return parseKeyword("null", JsonValue.Null.INSTANCE);
+                default:
+                    return parseNumber();
+            }
         }
 
         private JsonValue parseKeyword(String keyword, JsonValue value) {
@@ -305,16 +331,35 @@ public final class Json {
                     }
                     char esc = text.charAt(pos++);
                     switch (esc) {
-                        case '"' -> sb.append('"');
-                        case '\\' -> sb.append('\\');
-                        case '/' -> sb.append('/');
-                        case 'b' -> sb.append('\b');
-                        case 'f' -> sb.append('\f');
-                        case 'n' -> sb.append('\n');
-                        case 'r' -> sb.append('\r');
-                        case 't' -> sb.append('\t');
-                        case 'u' -> sb.append(parseUnicodeEscape());
-                        default -> throw error("invalid escape \\" + esc);
+                        case '"':
+                            sb.append('"');
+                            break;
+                        case '\\':
+                            sb.append('\\');
+                            break;
+                        case '/':
+                            sb.append('/');
+                            break;
+                        case 'b':
+                            sb.append('\b');
+                            break;
+                        case 'f':
+                            sb.append('\f');
+                            break;
+                        case 'n':
+                            sb.append('\n');
+                            break;
+                        case 'r':
+                            sb.append('\r');
+                            break;
+                        case 't':
+                            sb.append('\t');
+                            break;
+                        case 'u':
+                            sb.append(parseUnicodeEscape());
+                            break;
+                        default:
+                            throw error("invalid escape \\" + esc);
                     }
                     continue;
                 }

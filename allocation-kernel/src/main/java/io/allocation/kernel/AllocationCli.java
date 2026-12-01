@@ -1,27 +1,30 @@
 package io.allocation.kernel;
 
-
+import io.allocation.kernel.compat.TextFiles;
 import io.allocation.kernel.coord.Utf8Order;
 import io.allocation.kernel.exec.AllocationRunner;
 import io.allocation.kernel.exec.EvidenceArchive;
 import io.allocation.kernel.exec.Executor;
 import io.allocation.kernel.exec.RunSummary;
+import io.allocation.kernel.io.CsvFile;
+import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.plan.Plan;
-import io.allocation.kernel.io.StreamingCsvReader;
-import io.allocation.kernel.io.CsvFile;
 import io.allocation.kernel.plan.Planner;
-import io.allocation.kernel.reconcile.ShardedReconciler;
 import io.allocation.kernel.reconcile.Reconciler;
 import io.allocation.kernel.reconcile.ReferenceCsv;
+import io.allocation.kernel.reconcile.ShardedReconciler;
 import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.SpecCodec;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -70,11 +73,11 @@ public final class AllocationCli {
         }
         try {
             switch (args[0]) {
-                case "version" -> {
+                case "version": {
                     out.println("allocation-core-java " + VERSION);
                     return 0;
                 }
-                case "validate" -> {
+                case "validate": {
                     if (args.length < 2) {
                         err.println("usage: validate <rule.json>");
                         return 2;
@@ -85,7 +88,7 @@ public final class AllocationCli {
                             + spec.dimensions().size() + " dimension(s), precision " + spec.precision());
                     return 0;
                 }
-                case "inspect" -> {
+                case "inspect": {
                     if (args.length < 2) {
                         err.println("usage: inspect <rule.json>");
                         return 2;
@@ -95,25 +98,25 @@ public final class AllocationCli {
                     out.println(spec.name() + " [" + spec.schema() + "] precision=" + spec.precision());
                     out.println("dimensions: " + String.join(", ", spec.dimensions()));
                     for (String stageId : plan.stageIds()) {
-                        out.println("stage " + stageId + " -> " + plan.outgoing().getOrDefault(stageId, java.util.List.of()));
+                        out.println("stage " + stageId + " -> " + plan.outgoing().getOrDefault(stageId, Collections.emptyList()));
                     }
                     return 0;
                 }
-                case "run" -> {
+                case "run": {
                     return runCommand(args, out, err);
                 }
-                case "verify-evidence" -> {
+                case "verify-evidence": {
                     if (args.length != 2) {
                         throw new UsageException("usage: verify-evidence <outputDir>");
                     }
-                    EvidenceArchive.verify(Path.of(args[1]));
+                    EvidenceArchive.verify(Paths.get(args[1]));
                     out.println("status=VERIFIED");
                     return 0;
                 }
-                case "reconcile" -> {
+                case "reconcile": {
                     return reconcileCommand(args, out, err);
                 }
-                default -> {
+                default: {
                     err.println("unknown command: " + args[0]);
                     return 2;
                 }
@@ -147,8 +150,8 @@ public final class AllocationCli {
                 gzipEvidence = true;
             }
         }
-        Path rule = Path.of(args[1]);
-        Path output = Path.of(args[2]);
+        Path rule = Paths.get(args[1]);
+        Path output = Paths.get(args[2]);
         RunSummary summary = AllocationRunner.run(rule, output,
                 new Executor.Options(workers, false, maxRows), gzipEvidence);
         out.println("status=" + summary.status()
@@ -184,20 +187,40 @@ public final class AllocationCli {
         for (int i = 1; i < args.length; i++) {
             String flag = args[i];
             switch (flag) {
-                case "--actual" -> actualPath = value(args, ++i, flag);
-                case "--reference" -> referencePath = value(args, ++i, flag);
-                case "--out" -> differencesPath = value(args, ++i, flag);
-                case "--tolerance" -> toleranceText = value(args, ++i, flag);
-                case "--precision" -> precision = Integer.parseInt(value(args, ++i, flag));
-                case "--reject-duplicates" -> rejectAll = true;
-                case "--reject-actual-duplicates" -> rejectActual = true;
-                case "--reject-reference-duplicates" -> rejectReference = true;
-                case "--streaming" -> streaming = true;
-                case "--shards" -> {
+                case "--actual":
+                    actualPath = value(args, ++i, flag);
+                    break;
+                case "--reference":
+                    referencePath = value(args, ++i, flag);
+                    break;
+                case "--out":
+                    differencesPath = value(args, ++i, flag);
+                    break;
+                case "--tolerance":
+                    toleranceText = value(args, ++i, flag);
+                    break;
+                case "--precision":
+                    precision = Integer.parseInt(value(args, ++i, flag));
+                    break;
+                case "--reject-duplicates":
+                    rejectAll = true;
+                    break;
+                case "--reject-actual-duplicates":
+                    rejectActual = true;
+                    break;
+                case "--reject-reference-duplicates":
+                    rejectReference = true;
+                    break;
+                case "--streaming":
+                    streaming = true;
+                    break;
+                case "--shards": {
                     shards = Integer.parseInt(value(args, ++i, flag));
                     streaming = true;
+                    break;
                 }
-                default -> throw new UsageException("unknown option: " + flag);
+                default:
+                    throw new UsageException("unknown option: " + flag);
             }
         }
         if (actualPath == null || referencePath == null) {
@@ -212,8 +235,8 @@ public final class AllocationCli {
                     rejectAll, rejectActual, rejectReference, shards, out);
         }
 
-        ReferenceCsv.Table actual = ReferenceCsv.load(Path.of(actualPath), precision);
-        ReferenceCsv.Table reference = ReferenceCsv.load(Path.of(referencePath), precision);
+        ReferenceCsv.Table actual = ReferenceCsv.load(Paths.get(actualPath), precision);
+        ReferenceCsv.Table reference = ReferenceCsv.load(Paths.get(referencePath), precision);
         List<String> dimensions = ReferenceCsv.commonDimensions(actual, reference);
 
         long tolerance = Decimal.parseScaled(toleranceText, precision);
@@ -258,7 +281,7 @@ public final class AllocationCli {
 
         if (differencesPath != null) {
             try {
-                Files.writeString(Path.of(differencesPath),
+                TextFiles.writeString(Paths.get(differencesPath),
                         Reconciler.toCsv(report, precision, dimensions), StandardCharsets.UTF_8);
             } catch (IOException e) {
                 throw new AllocationException(ErrorCode.INTERNAL, "cannot write " + differencesPath, e);
@@ -277,8 +300,8 @@ public final class AllocationCli {
                                           int precision, String toleranceText, boolean rejectAll,
                                           boolean rejectActual, boolean rejectReference, int shards,
                                           PrintStream out) {
-        Path actual = Path.of(actualPath);
-        Path reference = Path.of(referencePath);
+        Path actual = Paths.get(actualPath);
+        Path reference = Paths.get(referencePath);
         List<String> dimensions = streamingDimensions(actual, reference);
 
         long tolerance = Decimal.parseScaled(toleranceText, precision);
@@ -289,7 +312,7 @@ public final class AllocationCli {
                 : Reconciler.DuplicatePolicy.AGGREGATE;
 
         Path reportDirectory = outPath != null
-                ? Path.of(outPath)
+                ? Paths.get(outPath)
                 : actual.resolveSibling(actual.getFileName() + ".reconcile");
         ShardedReconciler.Summary summary;
         try {
@@ -345,8 +368,8 @@ public final class AllocationCli {
     }
 
     private static List<String> headerDimensions(Path file) {
-        try (var source = Files.newInputStream(file);
-             var reader = new StreamingCsvReader(CsvFile.decode(file, source))) {
+        try (InputStream source = Files.newInputStream(file);
+             StreamingCsvReader reader = new StreamingCsvReader(CsvFile.decode(file, source))) {
             List<String> header = reader.read();
             if (header == null) {
                 throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, file + ": empty file");
@@ -393,7 +416,7 @@ public final class AllocationCli {
 
     private static AllocationSpec read(String path) {
         try {
-            String text = Files.readString(Path.of(path), StandardCharsets.UTF_8);
+            String text = TextFiles.readString(Paths.get(path), StandardCharsets.UTF_8);
             return SpecCodec.parse(text);
         } catch (IOException e) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "cannot read " + path, e);

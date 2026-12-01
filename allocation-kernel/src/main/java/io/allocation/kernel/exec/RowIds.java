@@ -1,9 +1,10 @@
 package io.allocation.kernel.exec;
 
+import io.allocation.kernel.io.Digests;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 
 /**
  * Deterministic identifiers for rows and edges.
@@ -53,7 +54,7 @@ public final class RowIds {
     private static String truncate(byte[] digest) {
         byte[] head = new byte[ID_BYTES];
         System.arraycopy(digest, 0, head, 0, ID_BYTES);
-        return HexFormat.of().formatHex(head);
+        return Digests.hex(head);
     }
 
     static MessageDigest sha256() {

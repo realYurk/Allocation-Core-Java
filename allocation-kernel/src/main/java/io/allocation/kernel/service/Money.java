@@ -12,16 +12,49 @@ import io.allocation.kernel.money.Overflow;
  * that is what keeps the arithmetic exact and fast. At the boundary a {@code long} is dangerous: it is
  * easy to pass a number of yuan where a number of cents was expected. Carrying the scale alongside the
  * units makes that mistake a compile-time-shaped one rather than a silent factor of a hundred.
- *
- * @param units integer count of 10<sup>-scale</sup> units
- * @param scale decimal places, 0..6
  */
-public record Money(long units, int scale) {
+public final class Money {
+    private final long units;
+    private final int scale;
 
-    public Money {
+    /**
+     * @param units integer count of 10<sup>-scale</sup> units
+     * @param scale decimal places, 0..6
+     */
+    public Money(long units, int scale) {
         if (scale < 0 || scale > 6) {
             throw new AllocationException(ErrorCode.AMOUNT_OUT_OF_RANGE, "scale must be 0..6, got " + scale);
         }
+        this.units = units;
+        this.scale = scale;
+    }
+
+    public long units() {
+        return units;
+    }
+
+    public int scale() {
+        return scale;
+    }
+
+    @Override
+    public boolean equals(Object object) {
+        if (this == object) {
+            return true;
+        }
+        if (object == null || getClass() != object.getClass()) {
+            return false;
+        }
+        Money other = (Money) object;
+        return units == other.units
+                && scale == other.scale;
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = Long.hashCode(units);
+        hash = 31 * hash + Integer.hashCode(scale);
+        return hash;
     }
 
     public static Money zero(int scale) {

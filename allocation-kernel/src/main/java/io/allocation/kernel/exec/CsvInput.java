@@ -2,22 +2,25 @@ package io.allocation.kernel.exec;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.Grouping;
+import io.allocation.kernel.spec.StageSpec;
 import io.allocation.kernel.spec.TargetMode;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,7 +57,7 @@ public final class CsvInput implements AllocationInput {
 
     /** Resolves a dataset path relative to the base directory. */
     public Path resolve(String relative) {
-        Path path = Path.of(relative);
+        Path path = Paths.get(relative);
         return path.isAbsolute() ? path.normalize() : baseDir.resolve(path).normalize();
     }
 
@@ -106,9 +109,9 @@ public final class CsvInput implements AllocationInput {
     }
 
     private boolean isGeneratedDimension(String dataset, String dimension) {
-        var consumers = spec.stages().stream()
+        List<StageSpec> consumers = spec.stages().stream()
                 .filter(stage -> stage.inputs().stream().anyMatch(edge -> dataset.equals(edge.from())))
-                .toList();
+                .collect(ImmutableCollections.toImmutableList());
         return !consumers.isEmpty() && consumers.stream().allMatch(stage -> stage.allocates()
                 && stage.target(dimension).mode() == TargetMode.DRIVER
                 && stage.source().groupingOf(dimension) == Grouping.TOTAL
@@ -264,11 +267,11 @@ public final class CsvInput implements AllocationInput {
             throw new AllocationException(ErrorCode.INPUT_CHANGED, "CSV fingerprint was unavailable for " + path);
         }
 
-        var digest = Digests.sha256();
-        try (var reader = new StreamingCsvReader(new DigestInputStream(open(path, expected), digest))) {
+        MessageDigest digest = Digests.sha256();
+        try (StreamingCsvReader reader = new StreamingCsvReader(new DigestInputStream(open(path, expected), digest))) {
             read.accept(reader);
         }
-        String actual = HexFormat.of().formatHex(digest.digest());
+        String actual = Digests.hex(digest.digest());
         if (expected != null && !expected.equals(actual)) {
             throw new AllocationException(ErrorCode.INPUT_CHANGED, "CSV content changed for " + path);
         }

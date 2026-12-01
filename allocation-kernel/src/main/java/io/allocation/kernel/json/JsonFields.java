@@ -28,9 +28,10 @@ public final class JsonFields {
     }
 
     public static JsonFields of(JsonValue value, String path) {
-        if (!(value instanceof JsonValue.Obj o)) {
+        if (!(value instanceof JsonValue.Obj)) {
             throw new JsonException(path + ": expected object, found " + kind(value));
         }
+        JsonValue.Obj o = (JsonValue.Obj) value;
         return new JsonFields(o, path);
     }
 
@@ -63,9 +64,10 @@ public final class JsonFields {
         if (value == null) {
             throw new JsonException(child(name) + ": required string is missing");
         }
-        if (!(value instanceof JsonValue.Str s)) {
+        if (!(value instanceof JsonValue.Str)) {
             throw new JsonException(child(name) + ": expected string, found " + kind(value));
         }
+        JsonValue.Str s = (JsonValue.Str) value;
         return s.value();
     }
 
@@ -74,9 +76,10 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return null;
         }
-        if (!(value instanceof JsonValue.Str s)) {
+        if (!(value instanceof JsonValue.Str)) {
             throw new JsonException(child(name) + ": expected string, found " + kind(value));
         }
+        JsonValue.Str s = (JsonValue.Str) value;
         return s.value();
     }
 
@@ -90,9 +93,10 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return fallback;
         }
-        if (!(value instanceof JsonValue.Num n)) {
+        if (!(value instanceof JsonValue.Num)) {
             throw new JsonException(child(name) + ": expected integer, found " + kind(value));
         }
+        JsonValue.Num n = (JsonValue.Num) value;
         return toIntExact(n.raw(), child(name));
     }
 
@@ -101,9 +105,10 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return null;
         }
-        if (!(value instanceof JsonValue.Bool b)) {
+        if (!(value instanceof JsonValue.Bool)) {
             throw new JsonException(child(name) + ": expected boolean, found " + kind(value));
         }
+        JsonValue.Bool b = (JsonValue.Bool) value;
         return b.value();
     }
 
@@ -112,15 +117,17 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return null;
         }
-        if (!(value instanceof JsonValue.Arr arr)) {
+        if (!(value instanceof JsonValue.Arr)) {
             throw new JsonException(child(name) + ": expected array, found " + kind(value));
         }
+        JsonValue.Arr arr = (JsonValue.Arr) value;
         List<String> out = new ArrayList<>(arr.size());
         for (int i = 0; i < arr.size(); i++) {
             JsonValue item = arr.at(i);
-            if (!(item instanceof JsonValue.Str s)) {
+            if (!(item instanceof JsonValue.Str)) {
                 throw new JsonException(child(name) + "[" + i + "]: expected string, found " + kind(item));
             }
+            JsonValue.Str s = (JsonValue.Str) item;
             out.add(s.value());
         }
         return out;
@@ -131,9 +138,10 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return null;
         }
-        if (!(value instanceof JsonValue.Obj o)) {
+        if (!(value instanceof JsonValue.Obj)) {
             throw new JsonException(child(name) + ": expected object, found " + kind(value));
         }
+        JsonValue.Obj o = (JsonValue.Obj) value;
         return o;
     }
 
@@ -142,15 +150,17 @@ public final class JsonFields {
         if (value == null || value instanceof JsonValue.Null) {
             return null;
         }
-        if (!(value instanceof JsonValue.Arr arr)) {
+        if (!(value instanceof JsonValue.Arr)) {
             throw new JsonException(child(name) + ": expected array, found " + kind(value));
         }
+        JsonValue.Arr arr = (JsonValue.Arr) value;
         List<JsonValue.Obj> out = new ArrayList<>(arr.size());
         for (int i = 0; i < arr.size(); i++) {
             JsonValue item = arr.at(i);
-            if (!(item instanceof JsonValue.Obj o)) {
+            if (!(item instanceof JsonValue.Obj)) {
                 throw new JsonException(child(name) + "[" + i + "]: expected object, found " + kind(item));
             }
+            JsonValue.Obj o = (JsonValue.Obj) item;
             out.add(o);
         }
         return out;
@@ -164,10 +174,11 @@ public final class JsonFields {
         }
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, JsonValue> entry : nested.fields().entrySet()) {
-            if (!(entry.getValue() instanceof JsonValue.Str s)) {
+            if (!(entry.getValue() instanceof JsonValue.Str)) {
                 throw new JsonException(child(name) + "." + entry.getKey()
                         + ": expected string, found " + kind(entry.getValue()));
             }
+            JsonValue.Str s = (JsonValue.Str) entry.getValue();
             out.put(entry.getKey(), s.value());
         }
         return out;
@@ -181,10 +192,11 @@ public final class JsonFields {
         }
         Map<String, JsonValue.Obj> out = new LinkedHashMap<>();
         for (Map.Entry<String, JsonValue> entry : nested.fields().entrySet()) {
-            if (!(entry.getValue() instanceof JsonValue.Obj o)) {
+            if (!(entry.getValue() instanceof JsonValue.Obj)) {
                 throw new JsonException(child(name) + "." + entry.getKey()
                         + ": expected object, found " + kind(entry.getValue()));
             }
+            JsonValue.Obj o = (JsonValue.Obj) entry.getValue();
             out.put(entry.getKey(), o);
         }
         return out;
@@ -220,13 +232,24 @@ public final class JsonFields {
     }
 
     private static String kind(JsonValue value) {
-        return switch (value) {
-            case JsonValue.Obj o -> "object";
-            case JsonValue.Arr a -> "array";
-            case JsonValue.Str s -> "string";
-            case JsonValue.Num n -> "number";
-            case JsonValue.Bool b -> "boolean";
-            case JsonValue.Null n -> "null";
-        };
+        if (value instanceof JsonValue.Obj) {
+            return "object";
+        }
+        if (value instanceof JsonValue.Arr) {
+            return "array";
+        }
+        if (value instanceof JsonValue.Str) {
+            return "string";
+        }
+        if (value instanceof JsonValue.Num) {
+            return "number";
+        }
+        if (value instanceof JsonValue.Bool) {
+            return "boolean";
+        }
+        if (value instanceof JsonValue.Null) {
+            return "null";
+        }
+        throw new IllegalArgumentException("unsupported JSON value type: " + value.getClass());
     }
 }

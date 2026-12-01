@@ -1,13 +1,12 @@
-# Allocation Core (Java 21)
+# Allocation Core (Java 8)
 
 **A deterministic, auditable cost-allocation engine.** Exact integer arithmetic, largest-remainder
 settlement that is independent of input order, and an evidence chain that can answer "where did this
 penny go" for every row.
 
-This is a from-scratch Java 21 implementation of the allocation semantics defined in
-[`docs/SEMANTICS.md`](docs/SEMANTICS.md). It replaces a Go reference implementation that proved the
-algorithm correct on 1,000,000 business coordinates; that implementation is used exactly once, to
-freeze a golden corpus, and then leaves the project.
+This branch brings the kernel, CLI and embedded JDBC service to Java 8. It uses the same rules,
+database schemas and frozen Go evidence corpus as the [Java 21 main branch](https://github.com/realYurk/Allocation-Core-Java/tree/main).
+Use the main branch for the Spring Boot 4.2 starter and its REST API.
 
 ## 快速接入
 
@@ -19,11 +18,11 @@ freeze a golden corpus, and then leaves the project.
 
 ```bash
 mvn -pl allocation-kernel -am package -DskipTests
-java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allocation-example/data/sku/sku-overhead.json target/sku-demo
+java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar run allocation-example/data/sku/sku-overhead.json target/sku-demo
 ```
 
 样例会把 112.51 分到 4 条结果，每家公司和月份各自守恒。查看 `target/sku-demo/results.csv`。
-接入已有 Java 或 Spring 服务时，可以直接提交业务查询结果。参见 [SKU 接入示例和字段映射](allocation-example/data/sku/README.md)。
+接入已有 Java 服务时，可以直接提交业务查询结果。参见 [SKU 接入示例和字段映射](allocation-example/data/sku/README.md)。
 
 归档时给 `run` 加 `--gzip-evidence`，再用 `verify-evidence <outputDir>` 核对五类证据、规则和摘要。`reconcile` 可直接读取归档里的 `results.csv.gz`。 [CLI 审计归档](docs/API.md#14-cli-审计归档)
 
@@ -33,8 +32,8 @@ java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allo
 
 ```bash
 mvn -pl allocation-kernel -am package -DskipTests
-java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar validate allocation-example/data/rules/cost-allocation.json
-java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allocation-example/data/rules/cost-allocation.json target/allocation-demo
+java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar validate allocation-example/data/rules/cost-allocation.json
+java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar run allocation-example/data/rules/cost-allocation.json target/allocation-demo
 ```
 
 样例按人数把成本分到部门，再按权重分到科目。运行会输出 36 条明细及对应的对账和血缘文件，
@@ -42,15 +41,14 @@ java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allo
 
 | 场景 | 接入方式 |
 |---|---|
-| Java 批任务或现有应用 | 添加 `io.allocation:allocation-kernel:1.0.0-SNAPSHOT`，使用 `AllocationTemplate`，可接 CSV、内存数据或业务游标。 |
-| Spring Boot 应用 | 添加 `io.allocation:allocation-spring:1.0.0-SNAPSHOT`，注入 `AllocationTemplate`，通过配置目录或 `RuleResolver` 提供规则。 |
+| Java 批任务或现有应用 | 添加 `io.allocation:allocation-kernel-java8:1.0.0-SNAPSHOT`，使用 `AllocationTemplate`，可接 CSV、内存数据或业务游标。 |
+| Java 8 Spring 应用 | 使用同一个内核依赖，将 `DefaultAllocationTemplate` 注册为宿主 Bean，由宿主管理数据源与关闭生命周期。 |
 | 从旧系统迁移 | 用相同业务坐标跑一批数据，调用 `reconcile` 对比旧系统金额，调用 `explain` 追溯差异的来源与尾差。 |
 
-Starter 默认提供 Java API。需要 HTTP 时显式启用 REST、接入授权，并注册可用的数据集。可导入接口文件开始联调。 [REST 接入契约](docs/API.md#2-rest-契约) · [OpenAPI 接口文件](docs/openapi.yaml)
-
-在本机接入其他 Maven 工程前，执行 `mvn -pl allocation-spring -am install -DskipTests` 安装上述 SNAPSHOT。
+在本机接入其他 Maven 工程前，执行 `mvn -pl allocation-kernel -am install -DskipTests` 安装上述 SNAPSHOT。
+两个内核工件使用相同的 Java 包名，宿主应用选择一个依赖。
 按业务 JSON 配置维度、分组、层级与筛选、目标、驱动权重和阶段路由。
-参见[两阶段规则](allocation-example/data/rules/cost-allocation.json)和[Java 及 Spring 接入指南](docs/API.md#1-java-侧入口推荐用法)。
+参见[两阶段规则](allocation-example/data/rules/cost-allocation.json)和 [Java API 指南](docs/API.md#1-java-侧入口推荐用法)。
 
 ---
 
@@ -94,13 +92,12 @@ Either alone would be self-verification; together they are evidence. See [`docs/
 |---|---|---|
 | `allocation-kernel` | parser, planner, executor, evidence, reconciliation, service layer, CLI | **JDK only** |
 | `allocation-conformance` | golden corpus + differential harness (the acceptance gate) | kernel, JUnit |
-| `allocation-spring` | Spring Boot 4.2 starter with optional REST binding (`/allocation/**`) | kernel, spring-boot-webmvc |
-| `allocation-bench` | JMH baselines for the hot path; never on a host's classpath | kernel, JMH |
-| `allocation-example` | a runnable host app: two-pass overhead allocation, zero config, demo at startup | spring, boot-web |
+| `allocation-bench` | JDK 21 benchmark harness for the Java 8 kernel | kernel, JMH |
 
 ## Requirements
 
-- JDK 21 (records, sealed types, pattern matching, virtual threads)
+- JDK 8 or newer to build and use the kernel and CLI
+- JDK 21 for the existing kernel test suite and benchmark harness
 - Maven 3.9+
 
 ## Build
@@ -109,17 +106,9 @@ Either alone would be self-verification; together they are evidence. See [`docs/
 mvn verify
 ```
 
-The verification gate runs the kernel, golden corpus, starter and example suites, including REST calls to a real
-application on a random port. GitHub Actions also runs JDBC integration tests on MySQL 8.4 and PostgreSQL 15 and 18.
-See the [database setup and integration-test commands](docs/API.md#4-数据库-ddl).
-
-Want to see it work before reading anything?
-
-```bash
-mvn -pl allocation-example -am package -DskipTests
-cd allocation-example
-java -jar target/allocation-example-1.0.0-SNAPSHOT.jar
-```
+On JDK 8, verification runs the Go corpus and the embedded SQLite SKU integration test. On JDK 21 it also runs
+the existing kernel suite against the Java 8 classes. GitHub Actions runs the JDBC integration tests on MySQL 8.4
+and PostgreSQL 15 and 18 using JDK 21. See the [database setup and integration commands](docs/API.md#4-数据库-ddl).
 
 ```bash
 mvn -q -pl allocation-bench -am package   # benchmarks
@@ -133,19 +122,16 @@ java -jar allocation-bench/target/allocation-bench-*.jar -f 1 -wi 3 -i 5
 | Money, largest-remainder settlement, tie-break by identity | done — byte-identical to the frozen Go corpus |
 | Rule model, planner, multi-stage executor (MERGE, filters, hierarchies) | done |
 | Evidence, idempotent runs, JDBC persistence | SQLite, MySQL 8, and PostgreSQL 15 and 18 have real database tests |
-| Reconciliation (in-memory and sharded-on-disk) | done — 10M × 2 rows in 128MB |
-| Scale: 10M amount rows in a 64MB heap | done (`docs/PERF.md`) |
+| Reconciliation (in-memory and sharded-on-disk) | covered by the kernel suite |
+| Large-batch throughput and memory | Java 21 main has baselines in `docs/PERF.md`. Java 8 production limits need representative measurements. |
 | Service layer: preview / submit / status / result / explain / reconcile / cancel | done, with live progress |
-| Spring starter + REST contract (`docs/API.md` §2) | done, verified over a real socket |
-| Runnable example (`allocation-example`) | done — zero config, two stages, reconciles against a frozen file |
+| Spring Boot starter, REST, and actuator metrics | available on Java 21 main |
 | Data that lives in a table | done — implement `AllocationInput`, pass it as `AmountSource.Custom` (`docs/API.md` §1.2) |
 | Multi-tenancy | done — declare one `TenantProvider`; runs of other tenants are a 404 (`docs/API.md` §5.2) |
 | Rule immutability | done — a run stores its own rule bytes and verifies the digest on every read (`docs/API.md` §4, D-035) |
-| Pluggable authorisation, run lifecycle events | done (`AllocationAuthorizer`, `AllocationListener`, composed if several) |
-| Metrics for actuator/Prometheus | done — 10 run-level meters from the listener, no query per scrape (`docs/API.md` §5.1) |
-| JMH baseline + regression comparison | done (`docs/PERF.md` §7) |
+| Run lifecycle events | `AllocationListener` supports composition |
+| JMH regression comparison | runs the Java 8 classes on JDK 21 |
 | Interruption recovery | The opt-in single-instance sweep drains old runs and discards unpublished JDBC evidence. Checkpoint-based resume remains open. |
-| Ten-million *target* driver tables | measured: 10,000,000 driver rows need ~1.5GB of heap (17.2s); below 1.5GB the run does not finish |
 
 Milestone-by-milestone history and the reasoning behind each decision: [`docs/PLAN.md`](docs/PLAN.md),
 [`docs/DECISIONS.md`](docs/DECISIONS.md).

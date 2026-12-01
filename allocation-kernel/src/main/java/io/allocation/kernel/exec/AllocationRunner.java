@@ -2,6 +2,7 @@ package io.allocation.kernel.exec;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.TextFiles;
 import io.allocation.kernel.plan.Plan;
 import io.allocation.kernel.plan.Planner;
 import io.allocation.kernel.spec.AllocationSpec;
@@ -80,7 +81,7 @@ public final class AllocationRunner {
             try (CsvDirectorySink sink = CsvDirectorySink.create(staging, spec, gzipEvidence)) {
                 summary = Executor.execute(plan, ruleSha, input, sink, options);
             }
-            Files.writeString(staging.resolve("run_summary.json"), summary.toJson(), StandardCharsets.UTF_8);
+            TextFiles.writeString(staging.resolve("run_summary.json"), summary.toJson(), StandardCharsets.UTF_8);
             if (gzipEvidence) {
                 EvidenceArchive.write(staging, ruleBytes);
             }

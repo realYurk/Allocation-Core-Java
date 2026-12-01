@@ -4,6 +4,7 @@ import io.allocation.kernel.spec.FilterSpec;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -15,7 +16,57 @@ import java.util.Set;
  * <p>An empty include list means "no restriction", not "nothing". This is the single most common
  * misreading of the rule format, so the flag is named for the behaviour rather than the emptiness.
  */
-public record MemberFilter(Set<String> include, Set<String> exclude, boolean unrestricted) {
+public final class MemberFilter {
+    private final Set<String> include;
+    private final Set<String> exclude;
+    private final boolean unrestricted;
+
+    public MemberFilter(Set<String> include, Set<String> exclude, boolean unrestricted) {
+        this.include = include;
+        this.exclude = exclude;
+        this.unrestricted = unrestricted;
+    }
+
+    public Set<String> include() {
+        return include;
+    }
+
+    public Set<String> exclude() {
+        return exclude;
+    }
+
+    public boolean unrestricted() {
+        return unrestricted;
+    }
+
+    @Override
+    public boolean equals(Object object) {
+        if (this == object) {
+            return true;
+        }
+        if (object == null || getClass() != object.getClass()) {
+            return false;
+        }
+        MemberFilter other = (MemberFilter) object;
+        return Objects.equals(include, other.include)
+                && Objects.equals(exclude, other.exclude)
+                && unrestricted == other.unrestricted;
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = Objects.hashCode(include);
+        hash = 31 * hash + Objects.hashCode(exclude);
+        hash = 31 * hash + Boolean.hashCode(unrestricted);
+        return hash;
+    }
+
+    @Override
+    public String toString() {
+        return "MemberFilter[include=" + include
+                + ", exclude=" + exclude
+                + ", unrestricted=" + unrestricted + ']';
+    }
 
     public static MemberFilter compile(String dimension, FilterSpec filter,
                                        Map<String, Map<String, List<String>>> hierarchies) {

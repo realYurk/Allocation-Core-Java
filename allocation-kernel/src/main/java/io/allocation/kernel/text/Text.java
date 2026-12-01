@@ -1,5 +1,7 @@
 package io.allocation.kernel.text;
 
+import java.util.function.IntPredicate;
+
 /**
  * Character predicates that must agree with the reference implementation exactly.
  *
@@ -25,18 +27,35 @@ public final class Text {
 
     /** Trims exactly the characters Go's {@code strings.TrimSpace} trims. */
     public static String trimSpace(String s) {
+        return trim(s, Text::isSpace);
+    }
+
+    public static boolean isJavaBlank(String value) {
+        return value.codePoints().allMatch(Text::isJavaWhitespace);
+    }
+
+    public static String stripJavaWhitespace(String value) {
+        return trim(value, Text::isJavaWhitespace);
+    }
+
+    private static boolean isJavaWhitespace(int codePoint) {
+        // Java 8 predates the Unicode reclassification of MONGOLIAN VOWEL SEPARATOR.
+        return codePoint != 0x180e && Character.isWhitespace(codePoint);
+    }
+
+    private static String trim(String s, IntPredicate whitespace) {
         int begin = 0;
         int end = s.length();
         while (begin < end) {
             int cp = s.codePointAt(begin);
-            if (!isSpace(cp)) {
+            if (!whitespace.test(cp)) {
                 break;
             }
             begin += Character.charCount(cp);
         }
         while (end > begin) {
             int cp = s.codePointBefore(end);
-            if (!isSpace(cp)) {
+            if (!whitespace.test(cp)) {
                 break;
             }
             end -= Character.charCount(cp);

@@ -691,7 +691,7 @@ SPI 原则：**默认实现必须能在空配置下工作**；宿主替换不应
 | 项 | 承诺 |
 |---|---|
 | Spring Boot | Starter 在 4.2.0 上构建并验证。内核与 Spring 独立。 |
-| JDK | 21（最低 17，若使用 17 需关闭虚拟线程特性） |
+| JDK | 本分支内核和 CLI 为 8。Spring Boot Starter 和 REST 请使用 JDK 21 主线。 |
 | MyBatis | 3.5.x；同时提供无持久化模式（纯内存） |
 | 数据库 | MySQL 8.0.17+、PostgreSQL 15+、SQLite。CI 另验证 MySQL 8.4 与 PostgreSQL 15、18。 |
 | 与 Go 版兼容 | `spec-v1` 语料下 L1 全绿、L2 在单阶段子集全绿 |

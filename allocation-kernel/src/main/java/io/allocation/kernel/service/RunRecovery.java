@@ -2,6 +2,7 @@ package io.allocation.kernel.service;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 
 import java.util.List;
 
@@ -33,7 +34,7 @@ public final class RunRecovery {
     /** Maximum candidates per state in one batch. */
     public static final int DEFAULT_LIMIT = 1_000;
     private static final List<RunRepository.Status> UNFINISHED =
-            List.of(RunRepository.Status.RUNNING, RunRepository.Status.PENDING);
+            ImmutableCollections.list(RunRepository.Status.RUNNING, RunRepository.Status.PENDING);
 
     static final String MESSAGE =
             "abandoned: the process that owned this run stopped before it finished; resubmit to compute it";
@@ -81,7 +82,7 @@ public final class RunRecovery {
                 if (batch.isEmpty()) {
                     break;
                 }
-                String head = batch.getFirst().runId();
+                String head = batch.get(0).runId();
                 if (head.equals(previousHead)) {
                     throw new AllocationException(ErrorCode.INTERNAL,
                             "interrupted run recovery did not advance past " + head);
@@ -109,9 +110,14 @@ public final class RunRecovery {
 
     private static List<RunRepository.RunRecord> candidates(RunRepository repository, RunRepository.Status status,
                                                             long cutoff, int limit) {
-        return repository.byStatus(status, limit).stream()
-                .takeWhile(record -> record.startedAtEpochMs() < cutoff)
-                .toList();
+        List<RunRepository.RunRecord> eligible = new java.util.ArrayList<>();
+        for (RunRepository.RunRecord record : repository.byStatus(status, limit)) {
+            if (record.startedAtEpochMs() >= cutoff) {
+                break;
+            }
+            eligible.add(record);
+        }
+        return eligible;
     }
 
     private static int abandonBatch(RunRepository repository, List<RunRepository.RunRecord> batch) {

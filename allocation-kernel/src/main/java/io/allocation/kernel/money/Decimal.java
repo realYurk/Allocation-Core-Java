@@ -163,7 +163,7 @@ public final class Decimal {
         if (scale == 0) {
             return Long.toString(units);
         }
-        var text = new StringBuilder(21);
+        StringBuilder text = new StringBuilder(21);
         appendTo(text, units, scale);
         return text.toString();
     }

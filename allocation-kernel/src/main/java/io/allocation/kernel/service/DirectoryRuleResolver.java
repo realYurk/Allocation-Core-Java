@@ -3,6 +3,7 @@ package io.allocation.kernel.service;
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.spec.SpecCodec;
+import io.allocation.kernel.text.Text;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +28,7 @@ public final class DirectoryRuleResolver implements RuleResolver {
 
     @Override
     public Optional<RuleDocument> find(String ruleCode) {
-        if (ruleCode == null || ruleCode.isBlank() || ruleCode.contains("..")
+        if (ruleCode == null || Text.isJavaBlank(ruleCode) || ruleCode.contains("..")
                 || ruleCode.contains("/") || ruleCode.contains("\\")) {
             throw new AllocationException(ErrorCode.RULE_INVALID, "invalid rule code " + ruleCode);
         }

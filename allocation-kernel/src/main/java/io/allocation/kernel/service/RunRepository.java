@@ -3,7 +3,9 @@ package io.allocation.kernel.service;
 import io.allocation.kernel.ErrorCode;
 import io.allocation.kernel.exec.RunSink;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -35,22 +37,203 @@ public interface RunRepository {
 
     /**
      * One run.
-     *
-     * @param requestSha256 digest of rule plus input, used to detect an idempotency conflict
-     * @param precision     decimal places the amounts in this run are scaled to; an amount without it
-     *                      is an integer of unknown magnitude, so it is stored with the run rather than
-     *                      re-derived from whatever rule happens to be current when someone reads it
-     * @param ruleJson      the rule document this run executed, byte for byte. {@code ruleSha256} alone
-     *                      was decoration: it recorded which document was executed but not what it said,
-     *                      so every read path re-read *today's* document by code and used its precision
-     *                      and dimension order to label yesterday's integers. Storing the bytes makes a
-     *                      run able to prove its own rule, and makes the digest checkable instead of
-     *                      merely recorded. {@code null} on rows written before this column existed.
      */
-    record RunRecord(String runId, String ruleCode, String ruleSha256, String ruleJson, String idempotencyKey,
-                     String requestSha256, int precision, Status status, long inputAmount, long outputAmount,
-                     int poolCount, long rowCount, String failureCode, String failureMessage,
-                     long startedAtEpochMs, Long finishedAtEpochMs) {
+    final class RunRecord {
+        private final String runId;
+        private final String ruleCode;
+        private final String ruleSha256;
+        private final String ruleJson;
+        private final String idempotencyKey;
+        private final String requestSha256;
+        private final int precision;
+        private final Status status;
+        private final long inputAmount;
+        private final long outputAmount;
+        private final int poolCount;
+        private final long rowCount;
+        private final String failureCode;
+        private final String failureMessage;
+        private final long startedAtEpochMs;
+        private final Long finishedAtEpochMs;
+
+        /**
+         * @param requestSha256 digest of rule plus input, used to detect an idempotency conflict
+         * @param precision     decimal places the amounts in this run are scaled to; an amount without it
+         *                      is an integer of unknown magnitude, so it is stored with the run rather than
+         *                      re-derived from whatever rule happens to be current when someone reads it
+         * @param ruleJson      the rule document this run executed, byte for byte. {@code ruleSha256} alone
+         *                      was decoration: it recorded which document was executed but not what it said,
+         *                      so every read path re-read *today's* document by code and used its precision
+         *                      and dimension order to label yesterday's integers. Storing the bytes makes a
+         *                      run able to prove its own rule, and makes the digest checkable instead of
+         *                      merely recorded. {@code null} on rows written before this column existed.
+         */
+        public RunRecord(
+                String runId,
+                String ruleCode,
+                String ruleSha256,
+                String ruleJson,
+                String idempotencyKey,
+                String requestSha256,
+                int precision,
+                Status status,
+                long inputAmount,
+                long outputAmount,
+                int poolCount,
+                long rowCount,
+                String failureCode,
+                String failureMessage,
+                long startedAtEpochMs,
+                Long finishedAtEpochMs) {
+            this.runId = runId;
+            this.ruleCode = ruleCode;
+            this.ruleSha256 = ruleSha256;
+            this.ruleJson = ruleJson;
+            this.idempotencyKey = idempotencyKey;
+            this.requestSha256 = requestSha256;
+            this.precision = precision;
+            this.status = status;
+            this.inputAmount = inputAmount;
+            this.outputAmount = outputAmount;
+            this.poolCount = poolCount;
+            this.rowCount = rowCount;
+            this.failureCode = failureCode;
+            this.failureMessage = failureMessage;
+            this.startedAtEpochMs = startedAtEpochMs;
+            this.finishedAtEpochMs = finishedAtEpochMs;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public String ruleCode() {
+            return ruleCode;
+        }
+
+        public String ruleSha256() {
+            return ruleSha256;
+        }
+
+        public String ruleJson() {
+            return ruleJson;
+        }
+
+        public String idempotencyKey() {
+            return idempotencyKey;
+        }
+
+        public String requestSha256() {
+            return requestSha256;
+        }
+
+        public int precision() {
+            return precision;
+        }
+
+        public Status status() {
+            return status;
+        }
+
+        public long inputAmount() {
+            return inputAmount;
+        }
+
+        public long outputAmount() {
+            return outputAmount;
+        }
+
+        public int poolCount() {
+            return poolCount;
+        }
+
+        public long rowCount() {
+            return rowCount;
+        }
+
+        public String failureCode() {
+            return failureCode;
+        }
+
+        public String failureMessage() {
+            return failureMessage;
+        }
+
+        public long startedAtEpochMs() {
+            return startedAtEpochMs;
+        }
+
+        public Long finishedAtEpochMs() {
+            return finishedAtEpochMs;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            RunRecord other = (RunRecord) object;
+            return Objects.equals(runId, other.runId)
+                    && Objects.equals(ruleCode, other.ruleCode)
+                    && Objects.equals(ruleSha256, other.ruleSha256)
+                    && Objects.equals(ruleJson, other.ruleJson)
+                    && Objects.equals(idempotencyKey, other.idempotencyKey)
+                    && Objects.equals(requestSha256, other.requestSha256)
+                    && precision == other.precision
+                    && Objects.equals(status, other.status)
+                    && inputAmount == other.inputAmount
+                    && outputAmount == other.outputAmount
+                    && poolCount == other.poolCount
+                    && rowCount == other.rowCount
+                    && Objects.equals(failureCode, other.failureCode)
+                    && Objects.equals(failureMessage, other.failureMessage)
+                    && startedAtEpochMs == other.startedAtEpochMs
+                    && Objects.equals(finishedAtEpochMs, other.finishedAtEpochMs);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(runId);
+            hash = 31 * hash + Objects.hashCode(ruleCode);
+            hash = 31 * hash + Objects.hashCode(ruleSha256);
+            hash = 31 * hash + Objects.hashCode(ruleJson);
+            hash = 31 * hash + Objects.hashCode(idempotencyKey);
+            hash = 31 * hash + Objects.hashCode(requestSha256);
+            hash = 31 * hash + Integer.hashCode(precision);
+            hash = 31 * hash + Objects.hashCode(status);
+            hash = 31 * hash + Long.hashCode(inputAmount);
+            hash = 31 * hash + Long.hashCode(outputAmount);
+            hash = 31 * hash + Integer.hashCode(poolCount);
+            hash = 31 * hash + Long.hashCode(rowCount);
+            hash = 31 * hash + Objects.hashCode(failureCode);
+            hash = 31 * hash + Objects.hashCode(failureMessage);
+            hash = 31 * hash + Long.hashCode(startedAtEpochMs);
+            hash = 31 * hash + Objects.hashCode(finishedAtEpochMs);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "RunRecord[runId=" + runId
+                    + ", ruleCode=" + ruleCode
+                    + ", ruleSha256=" + ruleSha256
+                    + ", ruleJson=" + ruleJson
+                    + ", idempotencyKey=" + idempotencyKey
+                    + ", requestSha256=" + requestSha256
+                    + ", precision=" + precision
+                    + ", status=" + status
+                    + ", inputAmount=" + inputAmount
+                    + ", outputAmount=" + outputAmount
+                    + ", poolCount=" + poolCount
+                    + ", rowCount=" + rowCount
+                    + ", failureCode=" + failureCode
+                    + ", failureMessage=" + failureMessage
+                    + ", startedAtEpochMs=" + startedAtEpochMs
+                    + ", finishedAtEpochMs=" + finishedAtEpochMs + ']';
+        }
 
         public RunRecord withStatus(Status next) {
             return new RunRecord(runId, ruleCode, ruleSha256, ruleJson, idempotencyKey, requestSha256, precision,
@@ -94,7 +277,81 @@ public interface RunRepository {
     }
 
     /** One pool's balance evidence. */
-    record PoolRecord(String stageId, String poolKey, long inputAmount, long outputAmount, int targetCount) {
+    final class PoolRecord {
+        private final String stageId;
+        private final String poolKey;
+        private final long inputAmount;
+        private final long outputAmount;
+        private final int targetCount;
+
+        public PoolRecord(
+                String stageId,
+                String poolKey,
+                long inputAmount,
+                long outputAmount,
+                int targetCount) {
+            this.stageId = stageId;
+            this.poolKey = poolKey;
+            this.inputAmount = inputAmount;
+            this.outputAmount = outputAmount;
+            this.targetCount = targetCount;
+        }
+
+        public String stageId() {
+            return stageId;
+        }
+
+        public String poolKey() {
+            return poolKey;
+        }
+
+        public long inputAmount() {
+            return inputAmount;
+        }
+
+        public long outputAmount() {
+            return outputAmount;
+        }
+
+        public int targetCount() {
+            return targetCount;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            PoolRecord other = (PoolRecord) object;
+            return Objects.equals(stageId, other.stageId)
+                    && Objects.equals(poolKey, other.poolKey)
+                    && inputAmount == other.inputAmount
+                    && outputAmount == other.outputAmount
+                    && targetCount == other.targetCount;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(stageId);
+            hash = 31 * hash + Objects.hashCode(poolKey);
+            hash = 31 * hash + Long.hashCode(inputAmount);
+            hash = 31 * hash + Long.hashCode(outputAmount);
+            hash = 31 * hash + Integer.hashCode(targetCount);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "PoolRecord[stageId=" + stageId
+                    + ", poolKey=" + poolKey
+                    + ", inputAmount=" + inputAmount
+                    + ", outputAmount=" + outputAmount
+                    + ", targetCount=" + targetCount + ']';
+        }
+
     }
 
     /**
@@ -232,7 +489,7 @@ public interface RunRepository {
      */
     default List<RunSink.LedgerLine> linesForTargets(String runId, java.util.Collection<String> targetKeys) {
         if (targetKeys == null || targetKeys.isEmpty()) {
-            return List.of();
+            return Collections.emptyList();
         }
         java.util.Set<String> wanted = new java.util.HashSet<>(targetKeys);
         List<RunSink.LedgerLine> out = new java.util.ArrayList<>();

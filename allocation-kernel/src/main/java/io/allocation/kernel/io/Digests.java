@@ -6,7 +6,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 
 /**
  * SHA-256, the one hash this engine uses to name things.
@@ -20,6 +19,7 @@ import java.util.HexFormat;
 public final class Digests {
 
     private static final int BUFFER_BYTES = 64 * 1024;
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private Digests() {
     }
@@ -36,7 +36,17 @@ public final class Digests {
 
     /** Lower-case hex of the SHA-256 of the given bytes. */
     public static String sha256Hex(byte[] bytes) {
-        return HexFormat.of().formatHex(sha256().digest(bytes));
+        return hex(sha256().digest(bytes));
+    }
+
+    public static String hex(byte[] bytes) {
+        char[] result = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int value = bytes[i] & 0xff;
+            result[i * 2] = HEX[value >>> 4];
+            result[i * 2 + 1] = HEX[value & 0x0f];
+        }
+        return new String(result);
     }
 
     /** Lower-case hex of the SHA-256 of a file's contents, read once through a fixed buffer. */
@@ -49,6 +59,6 @@ public final class Digests {
                 digest.update(buffer, 0, read);
             }
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return hex(digest.digest());
     }
 }

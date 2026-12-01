@@ -2,6 +2,7 @@ package io.allocation.kernel.plan;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.spec.AllocationRule;
 import io.allocation.kernel.spec.AllocationSpec;
@@ -11,6 +12,7 @@ import io.allocation.kernel.spec.NegativeDriverPolicy;
 import io.allocation.kernel.spec.StageSpec;
 import io.allocation.kernel.spec.TargetMode;
 import io.allocation.kernel.spec.TargetSpec;
+import io.allocation.kernel.text.Text;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -90,15 +92,24 @@ public final class Planner {
                         where + ": require_driver on " + dimension + " requires a SOURCE target in an allocation");
 
                 switch (target.mode()) {
-                    case SOURCE -> require(grouping == Grouping.AS_IS,
+                    case SOURCE:
+                        require(grouping == Grouping.AS_IS,
                             where + ": SOURCE target requires AS_IS on " + dimension);
-                    case ELEMENT -> require(target.value() != null && !target.value().isEmpty(),
+                        break;
+                    case ELEMENT:
+                        require(target.value() != null && !target.value().isEmpty(),
                             where + ": ELEMENT missing value on " + dimension);
-                    case INCLUDE, INCLUDE_EXCLUDE -> require(!target.include().isEmpty(),
+                        break;
+                    case INCLUDE:
+                    case INCLUDE_EXCLUDE:
+                        require(!target.include().isEmpty(),
                             where + ": INCLUDE missing members on " + dimension);
-                    case DRIVER -> require(stage.allocates() && target.include().isEmpty()
+                        break;
+                    case DRIVER:
+                        require(stage.allocates() && target.include().isEmpty()
                                     && target.exclude().isEmpty() && target.value() == null,
                             where + ": DRIVER on " + dimension + " requires allocation; put filters in driver_filters");
+                        break;
                 }
 
                 boolean conserved = spec.isImmutable(dimension) || stage.conservationKeys().contains(dimension);
@@ -151,7 +162,7 @@ public final class Planner {
             require(sum == AllocationSpec.UNIT,
                     "source " + entry.getKey() + " outgoing shares must total exactly 1 (actual "
                             + sum + "/" + AllocationSpec.UNIT + ")");
-            sortedOutgoing.put(entry.getKey(), List.copyOf(entry.getValue()));
+            sortedOutgoing.put(entry.getKey(), ImmutableCollections.listCopy(entry.getValue()));
         }
 
         return new Plan(spec, topologicalOrder(stages, dependencies, edges), sortedOutgoing);
@@ -175,7 +186,7 @@ public final class Planner {
                             && spec.driverDatasets().containsKey(rule.driverDataset()),
                     where + " allocation " + rule.id() + " missing driver dataset/weight");
             if (rule.policy() == NegativeDriverPolicy.ALLOW_SIGNED) {
-                String reason = rule.signedDriverReason() == null ? "" : rule.signedDriverReason().strip();
+                String reason = rule.signedDriverReason() == null ? "" : Text.stripJavaWhitespace(rule.signedDriverReason());
                 int codePoints = reason.codePointCount(0, reason.length());
                 require(isWellFormed(reason) && codePoints >= 8 && codePoints <= 256
                                 && reason.indexOf('\r') < 0 && reason.indexOf('\n') < 0,

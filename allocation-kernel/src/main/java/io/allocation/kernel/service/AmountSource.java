@@ -1,9 +1,11 @@
 package io.allocation.kernel.service;
 
+import io.allocation.kernel.compat.ImmutableCollections;
 import io.allocation.kernel.exec.AllocationInput;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Where the amounts and driver weights come from.
@@ -18,29 +20,90 @@ import java.util.List;
  * arithmetic, different way of arriving at the rows — which is the whole reason the input is an interface
  * rather than a file reader.
  */
-public sealed interface AmountSource permits AmountSource.Csv, AmountSource.InMemory, AmountSource.Custom {
+public interface AmountSource {
 
     /**
      * Datasets read from {@code baseDirectory}, using the relative paths declared in the rule itself.
-     *
-     * @param baseDirectory directory the rule's dataset paths are relative to
      */
-    record Csv(Path baseDirectory) implements AmountSource {
-        public Csv {
+    final class Csv implements AmountSource {
+        private final Path baseDirectory;
+
+        /**
+         * @param baseDirectory directory the rule's dataset paths are relative to
+         */
+        public Csv(Path baseDirectory) {
             if (baseDirectory == null) {
                 throw new IllegalArgumentException("baseDirectory is required");
             }
+            this.baseDirectory = baseDirectory;
         }
+
+        public Path baseDirectory() {
+            return baseDirectory;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Csv other = (Csv) object;
+            return Objects.equals(baseDirectory, other.baseDirectory);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(baseDirectory);
+        }
+
+        @Override
+        public String toString() {
+            return "Csv[baseDirectory=" + baseDirectory + ']';
+        }
+
     }
 
     /** Rows supplied in memory, already decoded by the caller. */
-    record InMemory(List<AmountRow> rows) implements AmountSource {
-        public InMemory {
-            rows = List.copyOf(rows);
+    final class InMemory implements AmountSource {
+        private final List<AmountRow> rows;
+
+        public InMemory(List<AmountRow> rows) {
+            rows = ImmutableCollections.listCopy(rows);
             if (rows.isEmpty()) {
                 throw new IllegalArgumentException("in-memory preview needs at least one row");
             }
+            this.rows = rows;
         }
+
+        public List<AmountRow> rows() {
+            return rows;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            InMemory other = (InMemory) object;
+            return Objects.equals(rows, other.rows);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(rows);
+        }
+
+        @Override
+        public String toString() {
+            return "InMemory[rows=" + rows + ']';
+        }
+
     }
 
     /**
@@ -59,11 +122,41 @@ public sealed interface AmountSource permits AmountSource.Csv, AmountSource.InMe
      * instead of answered. Without a key, a null fingerprint is fine and is recorded as {@code absent} in
      * the run summary.
      */
-    record Custom(AllocationInput input) implements AmountSource {
-        public Custom {
+    final class Custom implements AmountSource {
+        private final AllocationInput input;
+
+        public Custom(AllocationInput input) {
             if (input == null) {
                 throw new IllegalArgumentException("a custom source needs an AllocationInput");
             }
+            this.input = input;
         }
+
+        public AllocationInput input() {
+            return input;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Custom other = (Custom) object;
+            return Objects.equals(input, other.input);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(input);
+        }
+
+        @Override
+        public String toString() {
+            return "Custom[input=" + input + ']';
+        }
+
     }
 }

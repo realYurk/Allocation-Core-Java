@@ -44,7 +44,7 @@ final class ReconciliationManifest {
 
         try (BufferedWriter out = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
             out.write("{\n");
-            for (var field : fields.entrySet()) {
+            for (Map.Entry<String, JsonValue> field : fields.entrySet()) {
                 writeField(out, field.getKey(), field.getValue());
                 out.write(",\n");
             }

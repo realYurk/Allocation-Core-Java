@@ -13,7 +13,6 @@ import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.Grouping;
 import io.allocation.kernel.spec.StageOperation;
 import io.allocation.kernel.spec.StageSpec;
-import io.allocation.kernel.spec.TargetMode;
 import io.allocation.kernel.spec.TargetSpec;
 
 import java.time.Instant;
@@ -25,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
@@ -61,13 +61,67 @@ public final class Executor {
 
     /**
      * Execution options.
-     *
-     * @param workers              pool-level parallelism; {@code 0} or {@code 1} runs sequentially
-     * @param blockOnMissingTarget treat "declared target has no driver weight" as fatal instead of a warning
-     * @param maxRowsInMemory      rows a stage buffer may hold before it spills to disk;
-     *                             {@link #UNBOUNDED_ROWS_IN_MEMORY} never spills
      */
-    public record Options(int workers, boolean blockOnMissingTarget, long maxRowsInMemory) {
+    public static final class Options {
+        private final int workers;
+        private final boolean blockOnMissingTarget;
+        private final long maxRowsInMemory;
+
+        /**
+         * @param workers              pool-level parallelism; {@code 0} or {@code 1} runs sequentially
+         * @param blockOnMissingTarget treat "declared target has no driver weight" as fatal instead of a warning
+         * @param maxRowsInMemory      rows a stage buffer may hold before it spills to disk;
+         *                             {@link #UNBOUNDED_ROWS_IN_MEMORY} never spills
+         */
+        public Options(int workers, boolean blockOnMissingTarget, long maxRowsInMemory) {
+            if (maxRowsInMemory < 1) {
+                throw new IllegalArgumentException("maxRowsInMemory must be at least 1, got " + maxRowsInMemory);
+            }
+            this.workers = workers;
+            this.blockOnMissingTarget = blockOnMissingTarget;
+            this.maxRowsInMemory = maxRowsInMemory;
+        }
+
+        public int workers() {
+            return workers;
+        }
+
+        public boolean blockOnMissingTarget() {
+            return blockOnMissingTarget;
+        }
+
+        public long maxRowsInMemory() {
+            return maxRowsInMemory;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Options other = (Options) object;
+            return workers == other.workers
+                    && blockOnMissingTarget == other.blockOnMissingTarget
+                    && maxRowsInMemory == other.maxRowsInMemory;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(workers);
+            hash = 31 * hash + Boolean.hashCode(blockOnMissingTarget);
+            hash = 31 * hash + Long.hashCode(maxRowsInMemory);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Options[workers=" + workers
+                    + ", blockOnMissingTarget=" + blockOnMissingTarget
+                    + ", maxRowsInMemory=" + maxRowsInMemory + ']';
+        }
 
         /**
          * Rows a stage buffer keeps in memory by default.
@@ -80,12 +134,6 @@ public final class Executor {
 
         /** Never spill. Appropriate for a bounded input and a heap you control. */
         public static final long UNBOUNDED_ROWS_IN_MEMORY = Long.MAX_VALUE;
-
-        public Options {
-            if (maxRowsInMemory < 1) {
-                throw new IllegalArgumentException("maxRowsInMemory must be at least 1, got " + maxRowsInMemory);
-            }
-        }
 
         /** Options with the default spill budget. */
         public Options(int workers, boolean blockOnMissingTarget) {
@@ -471,7 +519,7 @@ public final class Executor {
             if (!rule.isEnabled()) {
                 continue;
             }
-            var cacheKey = new DriverField(rule.driverDataset(), rule.weightField());
+            DriverField cacheKey = new DriverField(rule.driverDataset(), rule.weightField());
             DriverTable drivers = driverCache.get(cacheKey);
             if (drivers == null) {
                 drivers = loadDrivers(rule.driverDataset(), rule.weightField());
@@ -510,7 +558,49 @@ public final class Executor {
         return builder.build();
     }
 
-    private record DriverField(String dataset, String field) {
+    private static final class DriverField {
+        private final String dataset;
+        private final String field;
+
+        private DriverField(String dataset, String field) {
+            this.dataset = dataset;
+            this.field = field;
+        }
+
+        public String dataset() {
+            return dataset;
+        }
+
+        public String field() {
+            return field;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            DriverField other = (DriverField) object;
+            return Objects.equals(dataset, other.dataset)
+                    && Objects.equals(field, other.field);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(dataset);
+            hash = 31 * hash + Objects.hashCode(field);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "DriverField[dataset=" + dataset
+                    + ", field=" + field + ']';
+        }
+
     }
 
     private void checkTargetCompleteness(StageSpec stage, PoolAllocator.RuleContext context) {
@@ -785,8 +875,8 @@ public final class Executor {
                         throw new AllocationException(ErrorCode.INTERNAL, "interrupted while allocating", e);
                     } catch (ExecutionException e) {
                         Throwable cause = e.getCause();
-                        if (cause instanceof AllocationException allocationException) {
-                            throw allocationException;
+                        if (cause instanceof AllocationException) {
+                            throw (AllocationException) cause;
                         }
                         throw new AllocationException(ErrorCode.INTERNAL,
                                 "pool computation failed: " + cause, cause);

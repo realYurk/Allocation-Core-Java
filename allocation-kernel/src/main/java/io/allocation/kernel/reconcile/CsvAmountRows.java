@@ -2,8 +2,11 @@ package io.allocation.kernel.reconcile;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.ImmutableCollections;
+import io.allocation.kernel.compat.Streams;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.io.CsvFile;
+import io.allocation.kernel.io.Digests;
 import io.allocation.kernel.io.StreamingCsvReader;
 import io.allocation.kernel.money.Decimal;
 import io.allocation.kernel.text.Text;
@@ -11,17 +14,17 @@ import io.allocation.kernel.text.Text;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Streams a results or reference file as coordinates and amounts.
@@ -47,7 +50,7 @@ public final class CsvAmountRows implements AmountRows {
             throw new AllocationException(ErrorCode.RULE_INVALID, "at least one dimension is required");
         }
         this.path = path;
-        this.dimensions = List.copyOf(dimensions);
+        this.dimensions = ImmutableCollections.listCopy(dimensions);
         this.precision = precision;
     }
 
@@ -107,14 +110,55 @@ public final class CsvAmountRows implements AmountRows {
             }
             // A decoder can stop before the source's physical EOF. Include any remaining stored bytes.
             if (CsvFile.isGzip(path)) {
-                raw.transferTo(OutputStream.nullOutputStream());
+                Streams.drain(raw);
             }
-            digest = HexFormat.of().formatHex(sha256.digest());
+            digest = Digests.hex(sha256.digest());
         }
     }
 
     /** Resolved column positions, computed once per file. */
-    private record Columns(int[] dimensionPositions, int amountPosition) {
+    private static final class Columns {
+        private final int[] dimensionPositions;
+        private final int amountPosition;
+
+        private Columns(int[] dimensionPositions, int amountPosition) {
+            this.dimensionPositions = dimensionPositions;
+            this.amountPosition = amountPosition;
+        }
+
+        public int[] dimensionPositions() {
+            return dimensionPositions;
+        }
+
+        public int amountPosition() {
+            return amountPosition;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Columns other = (Columns) object;
+            return Objects.equals(dimensionPositions, other.dimensionPositions)
+                    && amountPosition == other.amountPosition;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(dimensionPositions);
+            hash = 31 * hash + Integer.hashCode(amountPosition);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Columns[dimensionPositions=" + dimensionPositions
+                    + ", amountPosition=" + amountPosition + ']';
+        }
 
         static Columns of(Path path, List<String> header, List<String> dimensions) {
             Map<String, Integer> positions = new HashMap<>();
@@ -159,7 +203,7 @@ public final class CsvAmountRows implements AmountRows {
     /** Convenience for a caller that just wants the rows as a list. Only for small files. */
     public List<Map.Entry<String, Long>> load() throws IOException {
         List<Map.Entry<String, Long>> rows = new ArrayList<>();
-        stream((coordinate, amount) -> rows.add(Map.entry(coordinate, amount)));
+        stream((coordinate, amount) -> rows.add(new AbstractMap.SimpleImmutableEntry<>(coordinate, amount)));
         return rows;
     }
 }

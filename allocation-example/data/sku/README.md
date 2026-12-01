@@ -15,8 +15,8 @@
 
 ```bash
 mvn -pl allocation-kernel -am package -DskipTests
-java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar validate allocation-example/data/sku/sku-overhead.json
-java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allocation-example/data/sku/sku-overhead.json target/sku-demo
+java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar validate allocation-example/data/sku/sku-overhead.json
+java -jar allocation-kernel/target/allocation-kernel-java8-1.0.0-SNAPSHOT.jar run allocation-example/data/sku/sku-overhead.json target/sku-demo
 ```
 
 查看 `target/sku-demo/results.csv` 和 [独立参考金额](expected.csv)。示例中，ACME 一月 100.00 元以 1:2 分成 33.33 和 66.67，二月的 0.01 元按完整目标坐标分给 SKU-C。NORTH 一月的 12.50 元留在自己的费用池。再次从 CLI 运行时给新的输出目录。
@@ -25,22 +25,23 @@ java -jar allocation-kernel/target/allocation-kernel-1.0.0-SNAPSHOT.jar run allo
 
 ## 在现有 Java 或 Spring 应用提交
 
-使用 Maven 依赖 `io.allocation:allocation-kernel:1.0.0-SNAPSHOT`，以 `DirectoryRuleResolver` 加载该规则，复用一个 `AllocationTemplate`。使用 Spring Boot 时引入 `io.allocation:allocation-spring:1.0.0-SNAPSHOT`，将规则放在 `allocation.rules-directory` 下，注入 `AllocationTemplate` 和 `RuleResolver`。下例假设宿主已把两张业务表映射成上表列名的 `List<Map<String, String>>`。
+使用 Maven 依赖 `io.allocation:allocation-kernel-java8:1.0.0-SNAPSHOT`。以 `new DirectoryRuleResolver(ruleDir)` 从目录加载规则，并在应用生命周期内复用 `DefaultAllocationTemplate`。已经使用 Spring 的宿主可将这两个对象注册为 Bean，在停机时调用模板的 `close()`。下例假设宿主已将两张业务表映射成上表列名的 `List<Map<String, String>>`。
 
 ```java
 import io.allocation.kernel.exec.InMemoryInput;
 import io.allocation.kernel.service.*;
+import io.allocation.kernel.spec.AllocationSpec;
 import io.allocation.kernel.spec.SpecCodec;
 
-var spec = SpecCodec.parse(rules.require("sku-overhead").json());
-var input = InMemoryInput.builder(spec)
+AllocationSpec spec = SpecCodec.parse(rules.require("sku-overhead").json());
+InMemoryInput input = InMemoryInput.builder(spec)
         .amounts("costs", costs)
         .drivers("sku-weights", "weight", skuWeights)
         .build();
 
-var preview = allocation.preview(PreviewCommand.builder()
+Preview preview = allocation.preview(PreviewCommand.builder()
         .ruleCode("sku-overhead").input(input).explain(true).build());
-var submitted = allocation.submit(RunCommand.builder()
+AllocationTemplate.SubmitResult submitted = allocation.submit(RunCommand.builder()
         .ruleCode("sku-overhead").source(new AmountSource.Custom(input))
         .idempotencyKey(batchKey).build());
 ```

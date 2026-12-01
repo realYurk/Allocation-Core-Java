@@ -100,14 +100,17 @@ public final class Coord implements Comparable<Coord> {
      * @throws IllegalArgumentException when the text is not a JSON array of strings
      */
     public static Coord parse(String key) {
-        if (!(Json.parse(key) instanceof JsonValue.Arr array)) {
+        JsonValue value = Json.parse(key);
+        if (!(value instanceof JsonValue.Arr)) {
             throw new IllegalArgumentException("coordinate key is not a JSON array: " + key);
         }
+        JsonValue.Arr array = (JsonValue.Arr) value;
         String[] members = new String[array.size()];
         for (int i = 0; i < members.length; i++) {
-            if (!(array.at(i) instanceof JsonValue.Str text)) {
+            if (!(array.at(i) instanceof JsonValue.Str)) {
                 throw new IllegalArgumentException("coordinate key member " + i + " is not a string");
             }
+            JsonValue.Str text = (JsonValue.Str) array.at(i);
             members[i] = text.value();
         }
         return new Coord(members);
@@ -121,7 +124,7 @@ public final class Coord implements Comparable<Coord> {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof Coord other && key().equals(other.key());
+        return o instanceof Coord && key().equals(((Coord) o).key());
     }
 
     @Override

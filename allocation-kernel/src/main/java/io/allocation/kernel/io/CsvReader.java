@@ -2,6 +2,7 @@ package io.allocation.kernel.io;
 
 import io.allocation.kernel.AllocationException;
 import io.allocation.kernel.ErrorCode;
+import io.allocation.kernel.compat.Streams;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,7 +31,7 @@ public final class CsvReader {
     /** Reads all bytes from {@code in}. The stream is closed. */
     public CsvReader(InputStream in) {
         try (InputStream stream = in) {
-            this.data = stream.readAllBytes();
+            this.data = Streams.readAll(stream);
         } catch (IOException e) {
             throw new AllocationException(ErrorCode.INTERNAL, "cannot read CSV input", e);
         }

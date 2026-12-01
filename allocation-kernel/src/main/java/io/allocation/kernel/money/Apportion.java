@@ -7,6 +7,7 @@ import io.allocation.kernel.coord.Utf8Order;
 
 import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Exact proportional split with deterministic largest-remainder settlement.
@@ -309,11 +310,54 @@ public final class Apportion {
 
     /**
      * The settlement order for a split, plus the residual that created it.
-     *
-     * @param rank     per candidate, {@code 0} being first in line for a residual unit
-     * @param residual units left over after truncation, positive or negative
      */
-    public record Settlement(int[] rank, long residual) {
+    public static final class Settlement {
+        private final int[] rank;
+        private final long residual;
+
+        /**
+         * @param rank     per candidate, {@code 0} being first in line for a residual unit
+         * @param residual units left over after truncation, positive or negative
+         */
+        public Settlement(int[] rank, long residual) {
+            this.rank = rank;
+            this.residual = residual;
+        }
+
+        public int[] rank() {
+            return rank;
+        }
+
+        public long residual() {
+            return residual;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Settlement other = (Settlement) object;
+            return Objects.equals(rank, other.rank)
+                    && residual == other.residual;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(rank);
+            hash = 31 * hash + Long.hashCode(residual);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Settlement[rank=" + rank
+                    + ", residual=" + residual + ']';
+        }
+
     }
 
     /**

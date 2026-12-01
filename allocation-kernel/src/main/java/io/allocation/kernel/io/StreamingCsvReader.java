@@ -118,7 +118,7 @@ public final class StreamingCsvReader implements AutoCloseable {
                 }
 
                 switch (b) {
-                    case QUOTE -> {
+                    case QUOTE: {
                         if (!atFieldStart) {
                             // Same rejection the reference reader makes, and it also stops an
                             // unterminated quote from swallowing the rest of the file.
@@ -128,18 +128,21 @@ public final class StreamingCsvReader implements AutoCloseable {
                         append(b);
                         position++;
                         sawContent = true;
+                        break;
                     }
-                    case COMMA -> {
+                    case COMMA: {
                         append(b);
                         position++;
                         atFieldStart = true;
                         sawContent = true;
+                        break;
                     }
-                    case LF -> {
+                    case LF: {
                         position++;
                         complete = true;
+                        break;
                     }
-                    case CR -> {
+                    case CR: {
                         position++;
                         if (peek() == LF) {
                             position++;
@@ -150,12 +153,14 @@ public final class StreamingCsvReader implements AutoCloseable {
                             append(CR);
                             sawContent = true;
                         }
+                        break;
                     }
-                    default -> {
+                    default: {
                         append(b);
                         position++;
                         atFieldStart = false;
                         sawContent = true;
+                        break;
                     }
                 }
             }

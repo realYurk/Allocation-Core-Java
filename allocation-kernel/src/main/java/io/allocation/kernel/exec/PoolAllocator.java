@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Turns one pool into allocated rows.
@@ -81,7 +82,57 @@ final class PoolAllocator {
     }
 
     /** Eligible targets for one pool, ordered by canonical key. */
-    record Candidates(Coord[] targets, long[] weights, String[] keys) {
+    static final class Candidates {
+        private final Coord[] targets;
+        private final long[] weights;
+        private final String[] keys;
+
+        Candidates(Coord[] targets, long[] weights, String[] keys) {
+            this.targets = targets;
+            this.weights = weights;
+            this.keys = keys;
+        }
+
+        public Coord[] targets() {
+            return targets;
+        }
+
+        public long[] weights() {
+            return weights;
+        }
+
+        public String[] keys() {
+            return keys;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Candidates other = (Candidates) object;
+            return Objects.equals(targets, other.targets)
+                    && Objects.equals(weights, other.weights)
+                    && Objects.equals(keys, other.keys);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(targets);
+            hash = 31 * hash + Objects.hashCode(weights);
+            hash = 31 * hash + Objects.hashCode(keys);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Candidates[targets=" + targets
+                    + ", weights=" + weights
+                    + ", keys=" + keys + ']';
+        }
 
         int size() {
             return keys.length;
@@ -89,7 +140,67 @@ final class PoolAllocator {
     }
 
     /** Everything one pool produced. Computed entirely off the coordinating thread. */
-    record Outcome(long input, long output, List<Row> outputs, List<RunSink.LedgerLine> ledger) {
+    static final class Outcome {
+        private final long input;
+        private final long output;
+        private final List<Row> outputs;
+        private final List<RunSink.LedgerLine> ledger;
+
+        Outcome(long input, long output, List<Row> outputs, List<RunSink.LedgerLine> ledger) {
+            this.input = input;
+            this.output = output;
+            this.outputs = outputs;
+            this.ledger = ledger;
+        }
+
+        public long input() {
+            return input;
+        }
+
+        public long output() {
+            return output;
+        }
+
+        public List<Row> outputs() {
+            return outputs;
+        }
+
+        public List<RunSink.LedgerLine> ledger() {
+            return ledger;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (this == object) {
+                return true;
+            }
+            if (object == null || getClass() != object.getClass()) {
+                return false;
+            }
+            Outcome other = (Outcome) object;
+            return input == other.input
+                    && output == other.output
+                    && Objects.equals(outputs, other.outputs)
+                    && Objects.equals(ledger, other.ledger);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(input);
+            hash = 31 * hash + Long.hashCode(output);
+            hash = 31 * hash + Objects.hashCode(outputs);
+            hash = 31 * hash + Objects.hashCode(ledger);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Outcome[input=" + input
+                    + ", output=" + output
+                    + ", outputs=" + outputs
+                    + ", ledger=" + ledger + ']';
+        }
+
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -217,14 +328,21 @@ final class PoolAllocator {
                             "missing target for dimension " + dimensionNames[i], stage.id(), null, null, null);
                 }
                 switch (target.mode()) {
-                    case SOURCE -> {
+                    case SOURCE: {
                         if (drivers.has(row, i) && !drivers.member(row, i).equals(pool.member(i))) {
                             good = false;
                         }
                         members[i] = pool.member(i);
+                        break;
                     }
-                    case ELEMENT -> members[i] = target.value();
-                    case INCLUDE, INCLUDE_EXCLUDE, DRIVER -> members[i] = drivers.member(row, i);
+                    case ELEMENT:
+                        members[i] = target.value();
+                        break;
+                    case INCLUDE:
+                    case INCLUDE_EXCLUDE:
+                    case DRIVER:
+                        members[i] = drivers.member(row, i);
+                        break;
                 }
                 if (!good) {
                     break;
