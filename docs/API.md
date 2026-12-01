@@ -386,6 +386,12 @@ mvn -pl allocation-kernel test -Dtest=JdbcPostgresTest \
 
 MySQL 对应参数为 `-Dtest=JdbcMySqlTest -Dmysql.url=jdbc:mysql://127.0.0.1:3306 -Dmysql.user=... -Dmysql.password=...`。
 
+Java 8 分支另外在原生 JDK 8 下运行 `JdbcPublicationTest`。它用三种数据库验证 SKU 金额、重建服务后的幂等重放、
+分批发布、深页结果和来源证据，以及已提交暂存批次的失败清理。MySQL 和 PostgreSQL 用例开启驱动批量重写。
+用 JDK 8 本地运行 PostgreSQL 用例时，沿用上面的连接参数，将 Maven 命令改为
+`mvn -pl allocation-conformance -am test '-Dtest=JdbcPublicationTest#postgresPublication'`。
+MySQL 使用 `JdbcPublicationTest#mysqlPublication` 及对应连接参数，测试用户需具备创建和清理测试数据库的权限。
+
 **现有 JDBC 库升级前**，执行一次 [尾差证据迁移](../ddl/migrations/001-settlement-order.sql)。
 新建库直接使用对应 DDL。迁移保留历史明细，旧行的排名标记为未知。
 

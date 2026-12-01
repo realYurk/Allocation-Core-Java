@@ -106,9 +106,9 @@ Either alone would be self-verification; together they are evidence. See [`docs/
 mvn verify
 ```
 
-On JDK 8, verification runs the Go corpus and the embedded SQLite SKU integration test. On JDK 21 it also runs
-the existing kernel suite against the Java 8 classes. GitHub Actions runs the JDBC integration tests on MySQL 8.4
-and PostgreSQL 15 and 18 using JDK 21. See the [database setup and integration commands](docs/API.md#4-数据库-ddl).
+On JDK 8, verification runs the Go corpus and SQLite integration tests. GitHub Actions runs the same Java 8 JDBC
+publication and replay tests against MySQL 8.4 and PostgreSQL 15 and 18. The Java 21 jobs also run the existing
+kernel suite against the Java 8 classes. See the [database setup and integration commands](docs/API.md#4-数据库-ddl).
 
 ```bash
 mvn -q -pl allocation-bench -am package   # benchmarks

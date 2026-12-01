@@ -47,7 +47,7 @@ public final class RunRecovery {
      *
      * <p>Both non-terminal states are swept. A {@code RUNNING} row means the process died mid-run; a
      * {@code PENDING} row means it died with the run still queued. Nothing will ever pick either up —
-     * dispatch is a virtual thread in the process that accepted them — so both are equally stuck, and
+     * dispatch belongs to the process that accepted them — so both are equally stuck, and
      * treating {@code PENDING} as "about to start" would leave the more common of the two behind.
      *
      * @param repository          store holding the runs

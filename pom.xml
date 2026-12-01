@@ -17,6 +17,9 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <junit.version>5.10.2</junit.version>
+    <sqlite.jdbc.version>3.45.1.0</sqlite.jdbc.version>
+    <mysql.jdbc.version>8.0.33</mysql.jdbc.version>
+    <postgres.jdbc.version>42.7.15</postgres.jdbc.version>
     <allocation.kernel.artifactId>allocation-kernel-java8</allocation.kernel.artifactId>
     <jqwik.version>1.9.0</jqwik.version>
     <surefire.version>3.6.1</surefire.version>

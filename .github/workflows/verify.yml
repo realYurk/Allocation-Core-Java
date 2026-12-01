@@ -92,12 +92,25 @@ jobs:
           -Dmysql.url=jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}
           -Dmysql.user=root
           -Dmysql.password=allocation-ci
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: verify JDBC publication and replay on MySQL with Java 8
+        run: >-
+          mvn -B -ntp -pl allocation-conformance -am test
+          -Dtest=JdbcPublicationTest#mysqlPublication
+          -Dmysql.url=jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports[3306] }}
+          -Dmysql.user=root
+          -Dmysql.password=allocation-ci
       - name: keep the MySQL test report when something fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: mysql-surefire-reports
-          path: 'allocation-kernel/target/surefire-reports/*.txt'
+          path: |
+            allocation-kernel/target/surefire-reports/*.txt
+            allocation-conformance/target/surefire-reports/*.txt
           if-no-files-found: ignore
 
   verify-postgres:
@@ -136,12 +149,25 @@ jobs:
           -Dpostgres.url=jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/allocation_tests
           -Dpostgres.user=allocation
           -Dpostgres.password=allocation-ci
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: verify JDBC publication and replay on PostgreSQL with Java 8
+        run: >-
+          mvn -B -ntp -pl allocation-conformance -am test
+          -Dtest=JdbcPublicationTest#postgresPublication
+          -Dpostgres.url=jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/allocation_tests
+          -Dpostgres.user=allocation
+          -Dpostgres.password=allocation-ci
       - name: keep the PostgreSQL test report when something fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: postgres-${{ matrix.postgres }}-surefire-reports
-          path: 'allocation-kernel/target/surefire-reports/*.txt'
+          path: |
+            allocation-kernel/target/surefire-reports/*.txt
+            allocation-conformance/target/surefire-reports/*.txt
           if-no-files-found: ignore
 
   # Benchmarks are not part of the gate, and deliberately cannot fail it: the checked-in baseline was

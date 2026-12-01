@@ -12,14 +12,10 @@ import io.allocation.kernel.service.RunCommand;
 import io.allocation.kernel.service.RunRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.sqlite.SQLiteDataSource;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import javax.sql.DataSource;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.sql.Connection;
-import java.sql.Statement;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -61,21 +57,7 @@ class EmbeddedSkuTest {
         }
     }
 
-    @Test
-    void allocatesSkuAndReplaysTheSamePublishedJdbcEvidenceAfterRestart(@TempDir Path work) throws Exception {
-        SQLiteDataSource database = new SQLiteDataSource();
-        database.setUrl("jdbc:sqlite:" + work.resolve("allocation.db"));
-        Path schema = Paths.get("..", "ddl", "allocation-sqlite.sql");
-        try (Connection connection = database.getConnection(); Statement statement = connection.createStatement()) {
-            String sql = Files.readAllLines(schema, StandardCharsets.UTF_8).stream()
-                    .filter(line -> !line.trim().startsWith("--")).collect(Collectors.joining("\n"));
-            for (String command : sql.split(";")) {
-                if (!command.trim().isEmpty()) {
-                    statement.execute(command);
-                }
-            }
-        }
-
+    static void assertPublishedSkuAfterRestart(DataSource database, Path work) {
         Path data = Paths.get("..", "allocation-example", "data", "sku");
         DirectoryRuleResolver rules = new DirectoryRuleResolver(data);
         RunCommand command = RunCommand.builder().ruleCode("sku-overhead")
