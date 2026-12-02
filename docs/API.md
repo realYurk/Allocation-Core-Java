@@ -480,6 +480,10 @@ Java 内存输入、REST `memory` 输入和 `AmountSource.Custom` 的摘要使�
 提交账本尾批和运行状态。内置内存实现也保护已结束的运行。自定义仓储可覆盖此方法以实现同等的事务保证。
 默认方法先完成并关闭 `EvidenceWriter`，再更新运行状态，兼容已有仓储实现。
 
+Java 8 分支可通过 `new JdbcRunRepository(dataSource, tenantProvider, true, 4_000)` 指定流式证据批次大小。
+第四个参数为正整数，默认 1,000。每批累计池、账本、结果、来源与血缘事件，达到阈值时写入并提交。
+批次越大，提交频率越低，驱动缓冲和单次事务处理的数据量也会增加。[Java 8 批次实测](PERF.md#21-java-8-jdbc-证据批次大小)
+
 **关闭**调用 `DefaultAllocationTemplate.close()` 后停止接收新运行，已派发的任务继续运行。拥有数据源的宿主
 应保持数据源可用，直到已派发任务结束。已登记但因关闭未能派发的运行保留终态供查询。
 

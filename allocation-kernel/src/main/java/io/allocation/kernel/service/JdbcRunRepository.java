@@ -63,8 +63,8 @@ public final class JdbcRunRepository implements RunRepository {
 
     private static final Logger LOG = Logger.getLogger(JdbcRunRepository.class.getName());
 
-    /** Rows per JDBC batch. Large enough to amortise the round trip, small enough to bound driver memory. */
-    private static final int BATCH_SIZE = 1_000;
+    /** Default number of evidence events per JDBC batch. */
+    public static final int DEFAULT_EVIDENCE_BATCH_SIZE = 1_000;
     private static final int VERIFY_COUNT_INTERVAL = 16_384;
     private static final String COUNT_RESULT_RANGE =
             "SELECT COUNT(*) FROM allocation_result WHERE run_id = ? AND seq > ? AND seq <= ?";
@@ -190,6 +190,7 @@ public final class JdbcRunRepository implements RunRepository {
     private final String engineVersion;
     private final TenantProvider tenants;
     private final boolean retainProvenance;
+    private final int evidenceBatchSize;
 
     public JdbcRunRepository(DataSource dataSource) {
         this(dataSource, Engine.VERSION);
@@ -213,6 +214,15 @@ public final class JdbcRunRepository implements RunRepository {
     }
 
     /**
+     * @param evidenceBatchSize positive number of combined pool, ledger, result, and provenance events
+     *                          buffered by each streaming writer before flushing and committing
+     */
+    public JdbcRunRepository(DataSource dataSource, TenantProvider tenants, boolean retainProvenance,
+                             int evidenceBatchSize) {
+        this(dataSource, Engine.VERSION, tenants, retainProvenance, evidenceBatchSize);
+    }
+
+    /**
      * @param tenants the caller's tenant, consulted when a run is written and when one is looked up;
      *                {@link TenantProvider#none()} keeps the repository single-tenant
      */
@@ -222,10 +232,19 @@ public final class JdbcRunRepository implements RunRepository {
 
     private JdbcRunRepository(DataSource dataSource, String engineVersion, TenantProvider tenants,
                               boolean retainProvenance) {
+        this(dataSource, engineVersion, tenants, retainProvenance, DEFAULT_EVIDENCE_BATCH_SIZE);
+    }
+
+    private JdbcRunRepository(DataSource dataSource, String engineVersion, TenantProvider tenants,
+                              boolean retainProvenance, int evidenceBatchSize) {
+        if (evidenceBatchSize < 1) {
+            throw new IllegalArgumentException("evidenceBatchSize must be positive");
+        }
         this.dataSource = dataSource;
         this.engineVersion = engineVersion;
         this.tenants = tenants == null ? TenantProvider.none() : tenants;
         this.retainProvenance = retainProvenance;
+        this.evidenceBatchSize = evidenceBatchSize;
     }
 
     /**
@@ -566,7 +585,7 @@ public final class JdbcRunRepository implements RunRepository {
         }
 
         private void count() throws SQLException {
-            if (++pending >= BATCH_SIZE) {
+            if (++pending >= evidenceBatchSize) {
                 flush();
             }
         }
@@ -934,7 +953,7 @@ public final class JdbcRunRepository implements RunRepository {
                     statement.setLong(6, pool.outputAmount());
                     statement.setInt(7, pool.targetCount());
                     statement.addBatch();
-                    if (++pending == BATCH_SIZE) {
+                    if (++pending == DEFAULT_EVIDENCE_BATCH_SIZE) {
                         statement.executeBatch();
                         pending = 0;
                     }
@@ -970,7 +989,7 @@ public final class JdbcRunRepository implements RunRepository {
                     statement.setLong(12, line.allocatedAmount());
                     statement.setInt(13, line.settlementOrder());
                     statement.addBatch();
-                    if (++pending == BATCH_SIZE) {
+                    if (++pending == DEFAULT_EVIDENCE_BATCH_SIZE) {
                         statement.executeBatch();
                         pending = 0;
                     }
@@ -1001,7 +1020,7 @@ public final class JdbcRunRepository implements RunRepository {
                     statement.setString(5, line.coord().key());
                     statement.setLong(6, line.amount());
                     statement.addBatch();
-                    if (++pending == BATCH_SIZE) {
+                    if (++pending == DEFAULT_EVIDENCE_BATCH_SIZE) {
                         statement.executeBatch();
                         pending = 0;
                     }

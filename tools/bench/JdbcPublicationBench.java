@@ -52,16 +52,20 @@ public final class JdbcPublicationBench {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 3 || args.length > 4 || (!args[0].equals("mysql") && !args[0].equals("postgres"))) {
-            throw new IllegalArgumentException(
-                    "usage: JdbcPublicationBench <mysql|postgres> <result-rows> <repeats> [both|default|rewrite]");
+        if (args.length < 3 || args.length > 5 || (!args[0].equals("mysql") && !args[0].equals("postgres"))) {
+            throw new IllegalArgumentException("usage: JdbcPublicationBench <mysql|postgres> <result-rows> <repeats>"
+                    + " [both|default|rewrite] [batch-size]");
         }
         int rows = Integer.parseInt(args[1]);
         int repeats = Integer.parseInt(args[2]);
+        int batchSize = args.length == 5 ? Integer.parseInt(args[4]) : JdbcRunRepository.DEFAULT_EVIDENCE_BATCH_SIZE;
         if (rows < 2_000 || repeats < 1) {
             throw new IllegalArgumentException("result-rows must be at least 2000 and repeats must be positive");
         }
-        String mode = args.length == 4 ? args[3] : "both";
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batch-size must be positive");
+        }
+        String mode = args.length >= 4 ? args[3] : "both";
         String[] modes;
         if (mode.equals("both")) {
             modes = new String[]{"default", "rewrite"};
@@ -81,10 +85,10 @@ public final class JdbcPublicationBench {
         String ddl = mysql ? "allocation-mysql8.sql" : "allocation-postgres.sql";
         try (Connection connection = admin.getConnection(); Statement statement = connection.createStatement()) {
             DatabaseMetaData database = connection.getMetaData();
-            System.out.printf("java=%s database=%s %s driver=%s heap_limit_mib=%.1f rows=%d repeats=%d%n",
+            System.out.printf("java=%s database=%s %s driver=%s heap_limit_mib=%.1f rows=%d repeats=%d batch_size=%d%n",
                     System.getProperty("java.version"), database.getDatabaseProductName(),
                     database.getDatabaseProductVersion(), database.getDriverVersion(),
-                    Runtime.getRuntime().maxMemory() / (1024.0 * 1024), rows, repeats);
+                    Runtime.getRuntime().maxMemory() / (1024.0 * 1024), rows, repeats, batchSize);
             printDurability(statement, mysql);
             String scope = mysql ? "DATABASE " : "SCHEMA ";
             statement.execute("CREATE " + scope + schema);
@@ -94,7 +98,7 @@ public final class JdbcPublicationBench {
                     sources[i] = dataSource(mysql, url, schema, modes[i].equals("rewrite"));
                 }
                 applySchema(sources[0], ddl);
-                benchmark(sources, modes, rows, repeats);
+                benchmark(sources, modes, rows, repeats, batchSize);
             } finally {
                 statement.execute("DROP " + scope + schema + (mysql ? "" : " CASCADE"));
             }
@@ -159,16 +163,17 @@ public final class JdbcPublicationBench {
         }
     }
 
-    private static void benchmark(DataSource[] sources, String[] modes, int rows, int repeats) throws SQLException {
+    private static void benchmark(DataSource[] sources, String[] modes, int rows, int repeats, int batchSize)
+            throws SQLException {
         List<List<Timing>> timings = new ArrayList<>(sources.length);
         for (int mode = 0; mode < sources.length; mode++) {
             timings.add(new ArrayList<>(repeats));
-            measure(sources[mode], "warmup-" + mode, 2_051);
+            measure(sources[mode], "warmup-" + mode, 2_051, batchSize);
         }
         for (int sample = 0; sample < repeats; sample++) {
             for (int index = 0; index < sources.length; index++) {
                 int mode = sample % 2 == 0 ? index : sources.length - 1 - index;
-                Timing measured = measure(sources[mode], modes[mode] + "-" + (sample + 1), rows);
+                Timing measured = measure(sources[mode], modes[mode] + "-" + (sample + 1), rows, batchSize);
                 timings.get(mode).add(measured);
                 printTimings(modes[mode] + " sample=" + (sample + 1), measured, rows);
             }
@@ -191,8 +196,10 @@ public final class JdbcPublicationBench {
                 timing.clientAllocatedMiB);
     }
 
-    private static Timing measure(DataSource source, String runId, int rows) throws SQLException {
-        JdbcRunRepository repository = new JdbcRunRepository(source, TenantProvider.none(), true);
+    private static Timing measure(DataSource source, String runId, int rows, int batchSize) throws SQLException {
+        JdbcRunRepository repository = batchSize == JdbcRunRepository.DEFAULT_EVIDENCE_BATCH_SIZE
+                ? new JdbcRunRepository(source, TenantProvider.none(), true)
+                : new JdbcRunRepository(source, TenantProvider.none(), true, batchSize);
         long total = amountThrough(rows);
         int pools = (rows - 1) / POOL_SIZE + 1;
         RunRepository.RunRecord run = new RunRepository.RunRecord(runId, "benchmark", "rule", null, null, "request", 2,

@@ -35,13 +35,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Exercises the shipped JDBC service using test bytecode that also runs on Java 8. */
 class JdbcPublicationTest {
 
-    private static final int ROWS = 17_051;
+    private static final int ROWS = 19_051;
+    private static final int WRITE_BATCH = 4_000;
     private static final Coord COORD = new Coord(new String[]{"ACME", "2026-01", "SKU-A"});
 
     @Test
     void sqlitePublication(@TempDir Path work) throws Exception {
         SQLiteDataSource source = new SQLiteDataSource();
         source.setUrl("jdbc:sqlite:" + work.resolve("allocation.db"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new JdbcRunRepository(source, TenantProvider.none(), true, 0));
         verify(source, "allocation-sqlite.sql", work);
     }
 
@@ -99,7 +102,7 @@ class JdbcPublicationTest {
 
     private static void verify(DataSource source, String ddl, Path work) throws Exception {
         applySchema(source, ddl);
-        EmbeddedSkuTest.assertPublishedSkuAfterRestart(source, work);
+        EmbeddedSkuTest.assertPublishedSkuAfterRestart(source, work, WRITE_BATCH);
         assertBatchPublication(source);
         assertExactProvenanceKeys(source);
         assertFailedBatchCleanup(source);
@@ -154,11 +157,12 @@ class JdbcPublicationTest {
     }
 
     private static void assertBatchPublication(DataSource source) throws Exception {
-        JdbcRunRepository writer = new JdbcRunRepository(source, TenantProvider.none(), true);
+        JdbcRunRepository writer = new JdbcRunRepository(source, TenantProvider.none(), true, WRITE_BATCH);
         RunRepository.RunRecord run = running("native-batch-publish");
         writer.insert(run);
         writer.writeAndPublish(run.runId(), evidence -> {
-            writeBatch(evidence);
+            evidence.beginProvenanceCapture();
+            writeRows(evidence, 0, ROWS);
             assertEquals(ErrorCode.RESULT_NOT_PUBLISHED, assertThrows(AllocationException.class,
                     () -> writer.provenanceCaptureStatus(run.runId())).code());
             // Run progress also counts intermediate rows. Pagination counts terminal results only.
@@ -188,15 +192,20 @@ class JdbcPublicationTest {
     }
 
     private static void assertFailedBatchCleanup(DataSource source) throws Exception {
-        JdbcRunRepository writer = new JdbcRunRepository(source, TenantProvider.none(), true);
+        JdbcRunRepository writer = new JdbcRunRepository(source, TenantProvider.none(), true, WRITE_BATCH);
         RunRepository.RunRecord run = running("native-batch-failure");
         writer.insert(run);
         IllegalStateException injected = new IllegalStateException("interrupt after staging");
         assertSame(injected, assertThrows(IllegalStateException.class,
                 () -> writer.writeAndPublish(run.runId(), evidence -> {
-                    writeBatch(evidence);
-                    // Read on another connection to prove the failure occurs after committed batches.
-                    assertTrue(writer.resultCount(run.runId()) > 0);
+                    evidence.beginProvenanceCapture();
+                    // Each row adds two events. A fresh connection observes the configured commit boundary.
+                    int firstBatchRows = WRITE_BATCH / 2;
+                    writeRows(evidence, 0, firstBatchRows - 1);
+                    assertEquals(0, writer.resultCount(run.runId()));
+                    writeRows(evidence, firstBatchRows - 1, firstBatchRows);
+                    assertEquals(firstBatchRows, writer.resultCount(run.runId()));
+                    writeRows(evidence, firstBatchRows, ROWS);
                     throw injected;
                 })));
         assertEquals(RunRepository.Status.RUNNING, writer.find(run.runId()).get().status());
@@ -221,9 +230,8 @@ class JdbcPublicationTest {
                 RunRepository.Status.RUNNING, 0, 0, 0, 0, null, null, 1, null);
     }
 
-    private static void writeBatch(RunRepository.EvidenceWriter evidence) {
-        evidence.beginProvenanceCapture();
-        for (int i = 0; i < ROWS; i++) {
+    private static void writeRows(RunRepository.EvidenceWriter evidence, int from, int to) {
+        for (int i = from; i < to; i++) {
             evidence.result(result(i));
             evidence.membership(membership(i));
         }

@@ -57,12 +57,12 @@ class EmbeddedSkuTest {
         }
     }
 
-    static void assertPublishedSkuAfterRestart(DataSource database, Path work) {
+    static void assertPublishedSkuAfterRestart(DataSource database, Path work, int batchSize) {
         Path data = Paths.get("..", "allocation-example", "data", "sku");
         DirectoryRuleResolver rules = new DirectoryRuleResolver(data);
         RunCommand command = RunCommand.builder().ruleCode("sku-overhead")
                 .source(new AmountSource.Csv(data)).idempotencyKey("sku-settlement-1").build();
-        JdbcRunRepository repository = new JdbcRunRepository(database, () -> "sku-tenant", true);
+        JdbcRunRepository repository = new JdbcRunRepository(database, () -> "sku-tenant", true, batchSize);
         String runId;
         try (DefaultAllocationTemplate allocation = new DefaultAllocationTemplate(repository, rules, work)) {
             AllocationTemplate.SubmitResult submitted = allocation.submit(command);
