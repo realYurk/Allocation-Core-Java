@@ -101,7 +101,39 @@ class JdbcPublicationTest {
         applySchema(source, ddl);
         EmbeddedSkuTest.assertPublishedSkuAfterRestart(source, work);
         assertBatchPublication(source);
+        assertExactProvenanceKeys(source);
         assertFailedBatchCleanup(source);
+    }
+
+    private static void assertExactProvenanceKeys(DataSource source) {
+        String pool = "[\"sku-é\"]";
+        String otherPool = "[\"sku-e\"]";
+        RunSink.MembershipLine first = new RunSink.MembershipLine("stage", pool, "source-1", 1);
+        RunSink.MembershipLine second = new RunSink.MembershipLine("stage", pool, "source-2", 2);
+        RunSink.MembershipLine otherStage = new RunSink.MembershipLine("Stage", pool, "source-3", 3);
+        RunSink.MembershipLine otherCoordinate = new RunSink.MembershipLine("Stage", otherPool, "source-4", 4);
+        RunSink.MembershipLine revisit = new RunSink.MembershipLine("stage", pool, "source-5", 5);
+        RunSink.LineageLine lineage = new RunSink.LineageLine("stage", "MERGE", "source-1", pool, 1);
+        RunRepository.RunRecord run = running("native-provenance-keys");
+        JdbcRunRepository writer = new JdbcRunRepository(source, TenantProvider.none(), true);
+        writer.insert(run);
+        writer.writeAndPublish(run.runId(), evidence -> {
+            evidence.beginProvenanceCapture();
+            evidence.membership(first);
+            evidence.lineage(lineage);
+            evidence.membership(second);
+            evidence.membership(otherStage);
+            evidence.membership(otherCoordinate);
+            evidence.membership(revisit);
+            return run.published(15, 15, 3, 0, 2);
+        });
+        JdbcRunRepository reader = new JdbcRunRepository(source);
+        assertEquals(Arrays.asList(first, second, revisit),
+                reader.membershipsForPool(run.runId(), "stage", pool, 0, 10).rows());
+        assertEquals(Arrays.asList(otherStage), reader.membershipsForPool(run.runId(), "Stage", pool, 0, 10).rows());
+        assertEquals(Arrays.asList(otherCoordinate),
+                reader.membershipsForPool(run.runId(), "Stage", otherPool, 0, 10).rows());
+        assertEquals(Arrays.asList(lineage), reader.lineageForChild(run.runId(), pool, 0, 10).rows());
     }
 
     private static void applySchema(DataSource source, String ddl) throws Exception {

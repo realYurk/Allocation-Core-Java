@@ -1,4 +1,5 @@
 import com.mysql.cj.jdbc.MysqlDataSource;
+import com.sun.management.ThreadMXBean;
 import io.allocation.kernel.coord.Coord;
 import io.allocation.kernel.exec.RunSink;
 import io.allocation.kernel.service.JdbcRunRepository;
@@ -7,6 +8,7 @@ import io.allocation.kernel.service.TenantProvider;
 import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -30,16 +32,19 @@ public final class JdbcPublicationBench {
     private static final int POOL_SIZE = 1_000;
     private static final int PAGE_SIZE = 20;
     private static final String STAGE = "allocation";
+    private static final ThreadMXBean ALLOCATION_METER = allocationMeter();
 
     private static final class Timing {
         final double publishMillis;
         final double tailMillis;
         final double pageMillis;
+        final double clientAllocatedMiB;
 
-        Timing(double publishMillis, double tailMillis, double pageMillis) {
+        Timing(double publishMillis, double tailMillis, double pageMillis, double clientAllocatedMiB) {
             this.publishMillis = publishMillis;
             this.tailMillis = tailMillis;
             this.pageMillis = pageMillis;
+            this.clientAllocatedMiB = clientAllocatedMiB;
         }
     }
 
@@ -173,14 +178,17 @@ public final class JdbcPublicationBench {
             Timing middle = new Timing(
                     median(samples.stream().mapToDouble(sample -> sample.publishMillis).toArray()),
                     median(samples.stream().mapToDouble(sample -> sample.tailMillis).toArray()),
-                    median(samples.stream().mapToDouble(sample -> sample.pageMillis).toArray()));
+                    median(samples.stream().mapToDouble(sample -> sample.pageMillis).toArray()),
+                    median(samples.stream().mapToDouble(sample -> sample.clientAllocatedMiB).toArray()));
             printTimings(modes[mode] + " median", middle, rows);
         }
     }
 
     private static void printTimings(String label, Timing timing, int rows) {
-        System.out.printf(Locale.ROOT, "%s publish_ms=%.3f tail_ms=%.3f deep_page_ms=%.3f results_per_s=%.0f%n",
-                label, timing.publishMillis, timing.tailMillis, timing.pageMillis, rows * 1_000.0 / timing.publishMillis);
+        System.out.printf(Locale.ROOT,
+                "%s publish_ms=%.3f tail_ms=%.3f deep_page_ms=%.3f results_per_s=%.0f client_alloc_mib=%.3f%n",
+                label, timing.publishMillis, timing.tailMillis, timing.pageMillis, rows * 1_000.0 / timing.publishMillis,
+                timing.clientAllocatedMiB);
     }
 
     private static Timing measure(DataSource source, String runId, int rows) throws SQLException {
@@ -191,6 +199,7 @@ public final class JdbcPublicationBench {
                 RunRepository.Status.RUNNING, 0, 0, 0, 0, null, null, 1, null);
         repository.insert(run);
         long[] bodyFinished = new long[1];
+        long startingBytes = allocatedBytes();
         long start = System.nanoTime();
         repository.writeAndPublish(runId, writer -> {
             writer.beginProvenanceCapture();
@@ -213,6 +222,9 @@ public final class JdbcPublicationBench {
             return run.published(total, total, pools, rows, 2);
         });
         long finished = System.nanoTime();
+        long finishingBytes = allocatedBytes();
+        double allocatedMiB = startingBytes < 0 || finishingBytes < startingBytes
+                ? Double.NaN : (finishingBytes - startingBytes) / (1024.0 * 1024);
 
         require(repository.find(runId).get().status() == RunRepository.Status.PUBLISHED, "run not published");
         require(repository.resultCount(runId) == rows, "result metadata count");
@@ -237,7 +249,20 @@ public final class JdbcPublicationBench {
                 require(statement.executeUpdate() == 1, "sample run cleanup");
             }
         }
-        return new Timing(millis(finished - start), millis(finished - bodyFinished[0]), deepPage);
+        return new Timing(millis(finished - start), millis(finished - bodyFinished[0]), deepPage, allocatedMiB);
+    }
+
+    private static ThreadMXBean allocationMeter() {
+        java.lang.management.ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+        if (!(bean instanceof ThreadMXBean)) {
+            return null;
+        }
+        ThreadMXBean meter = (ThreadMXBean) bean;
+        return meter.isThreadAllocatedMemorySupported() && meter.isThreadAllocatedMemoryEnabled() ? meter : null;
+    }
+
+    private static long allocatedBytes() {
+        return ALLOCATION_METER == null ? -1 : ALLOCATION_METER.getThreadAllocatedBytes(Thread.currentThread().getId());
     }
 
     private static double measureDeepPage(JdbcRunRepository repository, String runId, int offset) {

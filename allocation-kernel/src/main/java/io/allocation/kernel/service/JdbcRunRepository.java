@@ -9,6 +9,7 @@ import io.allocation.kernel.exec.RunSink;
 import io.allocation.kernel.io.Digests;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -400,6 +401,10 @@ public final class JdbcRunRepository implements RunRepository {
         private final boolean preloaded;
         private PreparedStatement anchors;
         private PreparedStatement provenance;
+        private MessageDigest provenanceDigest;
+        private String lastMembershipStage;
+        private String lastMembershipPool;
+        private String lastMembershipHash;
         private PreparedStatement combinedCount;
         private long seq;
         private long provenanceSequence;
@@ -520,6 +525,7 @@ public final class JdbcRunRepository implements RunRepository {
             }
             try {
                 if (provenance == null) {
+                    provenanceDigest = Digests.sha256();
                     provenance = connection.prepareStatement(INSERT_PROVENANCE);
                 }
                 provenance.setString(1, runId);
@@ -527,7 +533,9 @@ public final class JdbcRunRepository implements RunRepository {
                 provenance.setString(3, kind);
                 provenance.setString(4, stage);
                 provenance.setString(5, subject);
-                provenance.setString(6, provenanceHash(MEMBERSHIP.equals(kind) ? stage : null, subject));
+                provenance.setString(6, MEMBERSHIP.equals(kind)
+                        ? membershipHash(stage, subject)
+                        : provenanceHash(provenanceDigest, null, subject));
                 provenance.setString(7, event);
                 provenance.setString(8, parentRow);
                 provenance.setLong(9, amount);
@@ -537,6 +545,17 @@ public final class JdbcRunRepository implements RunRepository {
             } catch (SQLException e) {
                 throw recordWriteFailure("write source and lineage evidence", e);
             }
+        }
+
+        private String membershipHash(String stage, String pool) {
+            // Only reuse the last exact stage and pool identity within this writer.
+            if (lastMembershipHash == null || !lastMembershipPool.equals(pool)
+                    || !Objects.equals(lastMembershipStage, stage)) {
+                lastMembershipHash = provenanceHash(provenanceDigest, stage, pool);
+                lastMembershipStage = stage;
+                lastMembershipPool = pool;
+            }
+            return lastMembershipHash;
         }
 
         private AllocationException recordWriteFailure(String operation, SQLException e) {
@@ -1277,10 +1296,14 @@ public final class JdbcRunRepository implements RunRepository {
     }
 
     private static String provenanceHash(String stage, String subject) {
+        return provenanceHash(Digests.sha256(), stage, subject);
+    }
+
+    private static String provenanceHash(MessageDigest digest, String stage, String subject) {
         Objects.requireNonNull(subject);
         // A length prefix keeps stage/pool identity unambiguous. The full value is stored separately.
         String identity = stage == null ? subject : stage.length() + ":" + stage + subject;
-        return Digests.sha256Hex(identity.getBytes(StandardCharsets.UTF_8));
+        return Digests.hex(digest.digest(identity.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static void readLines(PreparedStatement statement, List<RunSink.LedgerLine> into) throws SQLException {
