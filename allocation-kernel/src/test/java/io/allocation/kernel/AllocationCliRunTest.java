@@ -12,7 +12,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -153,10 +155,13 @@ class AllocationCliRunTest {
             assertEquals(-1, Files.mismatch(gzip, replay.resolve(gzip.getFileName())));
         }
         assertEquals(-1, Files.mismatch(rule, archive.resolve("rule.json")));
-        assertEquals(-1, Files.mismatch(plain.resolve("run_summary.json"), archive.resolve("run_summary.json")));
-        assertEquals(-1, Files.mismatch(archive.resolve("evidence_manifest.json"), replay.resolve("evidence_manifest.json")));
-        Invocation verify = run("verify-evidence", archive.toString());
-        assertEquals(0, verify.status(), verify.err());
+        assertEquals(-1, Files.mismatch(rule, replay.resolve("rule.json")));
+        Map<String, JsonValue> plainSummary = summaryWithoutStartTime(plain);
+        for (Path archived : List.of(archive, replay)) {
+            assertEquals(plainSummary, summaryWithoutStartTime(archived));
+            Invocation verify = run("verify-evidence", archived.toString());
+            assertEquals(0, verify.status(), verify.err());
+        }
 
         String actual = archive.resolve("results.csv.gz").toString();
         String reference = plain.resolve("results.csv").toString();
@@ -167,6 +172,13 @@ class AllocationCliRunTest {
             assertTrue(reconciled.out().contains("status=MATCH"), reconciled.out());
             assertTrue(reconciled.out().contains(Digests.sha256Hex(Path.of(actual))), reconciled.out());
         }
+    }
+
+    private static Map<String, JsonValue> summaryWithoutStartTime(Path output) throws IOException {
+        JsonValue.Obj summary = (JsonValue.Obj) Json.parse(Files.readString(output.resolve("run_summary.json")));
+        Map<String, JsonValue> fields = new LinkedHashMap<>(summary.fields());
+        assertTrue(fields.remove("started_utc") instanceof JsonValue.Str);
+        return fields;
     }
 
     @Test

@@ -65,6 +65,12 @@ public final class JdbcRunRepository implements RunRepository {
     /** Rows per JDBC batch. Large enough to amortise the round trip, small enough to bound driver memory. */
     private static final int BATCH_SIZE = 1_000;
     private static final int VERIFY_COUNT_INTERVAL = 16_384;
+    private static final String COUNT_RESULT_RANGE =
+            "SELECT COUNT(*) FROM allocation_result WHERE run_id = ? AND seq > ? AND seq <= ?";
+    private static final String COUNT_PROVENANCE_RANGE =
+            "SELECT COUNT(*) FROM allocation_provenance WHERE run_id = ? AND seq > ? AND seq <= ?";
+    private static final String COUNT_EVIDENCE_RANGES =
+            "SELECT (" + COUNT_RESULT_RANGE + "), (" + COUNT_PROVENANCE_RANGE + ")";
 
     /** Stored as row offsets, so changing this interval still permits the positional fallback. */
     private static final int RESULT_ANCHOR_INTERVAL = 1_024;
@@ -315,13 +321,14 @@ public final class JdbcRunRepository implements RunRepository {
     /** Verifies uncertain JDBC batch counts in primary-key ranges while the writer owns the run. */
     private static final class EvidenceCount {
         private final String countSql;
+        private PreparedStatement singleCount;
         private long verifiedThrough;
         private long unverifiedRows;
         private boolean uncertain;
         private boolean mismatch;
 
-        EvidenceCount(String table) {
-            this.countSql = "SELECT COUNT(*) FROM " + table + " WHERE run_id = ? AND seq > ?";
+        EvidenceCount(String countSql) {
+            this.countSql = countSql;
         }
 
         void recordBatch(int[] affected, int expected, long sequence) {
@@ -333,34 +340,31 @@ public final class JdbcRunRepository implements RunRepository {
             }
         }
 
-        void verifyCheckpoint(Connection connection, String runId, long sequence) throws SQLException {
-            if (!mismatch && unverifiedRows >= VERIFY_COUNT_INTERVAL) {
-                try (PreparedStatement count = connection.prepareStatement(countSql + " AND seq <= ?")) {
-                    count.setLong(3, sequence);
-                    mismatch = !matches(count, runId);
-                }
-                if (!mismatch) {
-                    verifiedThrough = sequence;
-                    unverifiedRows = 0;
-                }
+        boolean needsCheck(boolean checkpoint) {
+            return !mismatch && uncertain && (!checkpoint || unverifiedRows >= VERIFY_COUNT_INTERVAL);
+        }
+
+        void verify(Connection connection, String runId, long through) throws SQLException {
+            if (singleCount == null) {
+                singleCount = connection.prepareStatement(countSql);
+            }
+            bind(singleCount, 1, runId, through);
+            try (ResultSet rows = singleCount.executeQuery()) {
+                confirm(rows.next() ? rows.getLong(1) : -1, through);
             }
         }
 
-        boolean verifyTail(Connection connection, String runId) throws SQLException {
-            if (mismatch || !uncertain) {
-                return !mismatch;
-            }
-            // Include any rows above this writer's last sequence, as a full recount would.
-            try (PreparedStatement count = connection.prepareStatement(countSql)) {
-                return matches(count, runId);
-            }
+        void bind(PreparedStatement count, int firstParameter, String runId, long through) throws SQLException {
+            count.setString(firstParameter, runId);
+            count.setLong(firstParameter + 1, verifiedThrough);
+            count.setLong(firstParameter + 2, through);
         }
 
-        private boolean matches(PreparedStatement count, String runId) throws SQLException {
-            count.setString(1, runId);
-            count.setLong(2, verifiedThrough);
-            try (ResultSet rows = count.executeQuery()) {
-                return rows.next() && rows.getLong(1) == unverifiedRows;
+        void confirm(long found, long through) {
+            mismatch = found != unverifiedRows;
+            if (!mismatch) {
+                verifiedThrough = through;
+                unverifiedRows = 0;
             }
         }
 
@@ -396,15 +400,16 @@ public final class JdbcRunRepository implements RunRepository {
         private final boolean preloaded;
         private PreparedStatement anchors;
         private PreparedStatement provenance;
+        private PreparedStatement combinedCount;
         private long seq;
         private long provenanceSequence;
         private long resultRows;
         private int pendingResults;
         private int pendingProvenance;
         private int pending;
-        private final EvidenceCount resultVerification = new EvidenceCount("allocation_result");
+        private final EvidenceCount resultVerification = new EvidenceCount(COUNT_RESULT_RANGE);
         private boolean captureProvenance;
-        private final EvidenceCount provenanceVerification = new EvidenceCount("allocation_provenance");
+        private final EvidenceCount provenanceVerification = new EvidenceCount(COUNT_PROVENANCE_RANGE);
         private AllocationException writeFailure;
         private boolean committed;
         private boolean closed;
@@ -549,6 +554,9 @@ public final class JdbcRunRepository implements RunRepository {
 
         private void flush() throws SQLException {
             writeBatch();
+            if (publishing) {
+                verifyCounts(true);
+            }
             connection.commit();
         }
 
@@ -558,7 +566,6 @@ public final class JdbcRunRepository implements RunRepository {
             int[] inserted = resultStatement.executeBatch();
             if (publishing && !preloaded) {
                 resultVerification.recordBatch(inserted, pendingResults, seq);
-                resultVerification.verifyCheckpoint(connection, runId, seq);
             }
             if (anchors != null) {
                 anchors.executeBatch();
@@ -567,9 +574,6 @@ public final class JdbcRunRepository implements RunRepository {
                 int[] affected = provenance.executeBatch();
                 if (publishing) {
                     provenanceVerification.recordBatch(affected, pendingProvenance, provenanceSequence);
-                    if (captureProvenance) {
-                        provenanceVerification.verifyCheckpoint(connection, runId, provenanceSequence);
-                    }
                 }
             }
             if (!publishing && pendingResults > 0) {
@@ -578,6 +582,30 @@ public final class JdbcRunRepository implements RunRepository {
             pendingResults = 0;
             pendingProvenance = 0;
             pending = 0;
+        }
+
+        private void verifyCounts(boolean checkpoint) throws SQLException {
+            boolean checkResults = !preloaded && resultVerification.needsCheck(checkpoint);
+            boolean checkProvenance = captureProvenance && provenanceVerification.needsCheck(checkpoint);
+            // At publication include unexpected rows beyond the writer's last allocated sequence.
+            long resultEnd = checkpoint ? seq : Long.MAX_VALUE;
+            long provenanceEnd = checkpoint ? provenanceSequence : Long.MAX_VALUE;
+            if (checkResults && checkProvenance) {
+                if (combinedCount == null) {
+                    combinedCount = connection.prepareStatement(COUNT_EVIDENCE_RANGES);
+                }
+                resultVerification.bind(combinedCount, 1, runId, resultEnd);
+                provenanceVerification.bind(combinedCount, 4, runId, provenanceEnd);
+                try (ResultSet rows = combinedCount.executeQuery()) {
+                    boolean found = rows.next();
+                    resultVerification.confirm(found ? rows.getLong(1) : -1, resultEnd);
+                    provenanceVerification.confirm(found ? rows.getLong(2) : -1, provenanceEnd);
+                }
+            } else if (checkResults) {
+                resultVerification.verify(connection, runId, resultEnd);
+            } else if (checkProvenance) {
+                provenanceVerification.verify(connection, runId, provenanceEnd);
+            }
         }
 
         @Override
@@ -596,7 +624,8 @@ public final class JdbcRunRepository implements RunRepository {
             try {
                 writeBatch();
                 if (published != null) {
-                    if (!preloaded && resultVerification.verifyTail(connection, runId)) {
+                    verifyCounts(false);
+                    if (!preloaded && !resultVerification.mismatch) {
                         updateRun(connection, published, PUBLISH_WITH_COUNT, resultRows);
                     } else {
                         updateRun(connection, published, PUBLISH_WITH_RECOUNT, null);
@@ -614,7 +643,7 @@ public final class JdbcRunRepository implements RunRepository {
         }
 
         private void completeProvenance() throws SQLException {
-            if (!provenanceVerification.verifyTail(connection, runId)) {
+            if (provenanceVerification.mismatch) {
                 throw new AllocationException(ErrorCode.INTERNAL,
                         "stored provenance differs from captured evidence for run " + runId);
             }
@@ -647,7 +676,8 @@ public final class JdbcRunRepository implements RunRepository {
                     discardEvidence(runId, cleanupConnection);
                 }
             } finally {
-                closeQuietly(provenance, anchors, resultStatement, lineStatement, poolStatement, connection);
+                closeQuietly(combinedCount, resultVerification.singleCount, provenanceVerification.singleCount,
+                        provenance, anchors, resultStatement, lineStatement, poolStatement, connection);
             }
         }
     }

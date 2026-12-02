@@ -302,20 +302,34 @@ class JdbcRunRepositoryTest {
     }
 
     @Test
-    void driverWithoutIndividualBatchCountsVerifiesRangesAndKeepsCorrectAnchors() throws SQLException {
+    void driverWithoutIndividualBatchCountsReusesOneQueryForBothRanges() throws SQLException {
         var run = state("01NOINFO", RunRepository.Status.RUNNING, 1_700_000_000_000L);
         repository.insert(run);
-        var checkpoints = new ArrayList<String>();
-        var tails = new ArrayList<String>();
+        var countPreparations = new AtomicInteger();
+        var countClosures = new AtomicInteger();
+        var ranges = new ArrayList<List<Long>>();
         DataSource opaqueDatabase = wrapConnections(connection -> interceptConnection(connection, (proxy, call, args) -> {
             Object response = invoke(connection, call, args);
             if (call.getName().equals("prepareStatement") && args[0] instanceof String sql) {
                 if (sql.contains("result_count = (SELECT COUNT(*)")) {
                     throw new AssertionError("verified checkpoints should avoid a full result recount");
                 }
-                if (sql.startsWith("SELECT COUNT(*) FROM allocation_")) {
-                    assertTrue(sql.contains("seq > ?"), "verification must begin at the last verified sequence");
-                    (sql.endsWith("seq <= ?") ? checkpoints : tails).add(sql);
+                if (sql.contains("SELECT COUNT(*) FROM allocation_")) {
+                    assertTrue(sql.contains("FROM allocation_result WHERE run_id = ? AND seq > ? AND seq <= ?"));
+                    assertTrue(sql.contains("FROM allocation_provenance WHERE run_id = ? AND seq > ? AND seq <= ?"));
+                    countPreparations.incrementAndGet();
+                    long[] bounds = new long[7];
+                    return Proxy.newProxyInstance(JdbcRunRepositoryTest.class.getClassLoader(),
+                            new Class<?>[]{PreparedStatement.class}, (statement, method, parameters) -> {
+                                if (method.getName().equals("setLong")) {
+                                    bounds[(int) parameters[0]] = (long) parameters[1];
+                                } else if (method.getName().equals("executeQuery")) {
+                                    ranges.add(List.of(bounds[2], bounds[3], bounds[5], bounds[6]));
+                                } else if (method.getName().equals("close")) {
+                                    countClosures.incrementAndGet();
+                                }
+                                return invoke(response, method, parameters);
+                            });
                 }
                 if (sql.startsWith("INSERT INTO allocation_result ")
                         || sql.startsWith("INSERT INTO allocation_provenance\n")) {
@@ -338,19 +352,26 @@ class JdbcRunRepositoryTest {
             var coord = new Coord(new String[]{"P1", "A1"});
             for (int i = 0; i < rows; i++) {
                 writer.result(new RunSink.ResultLine("st1", "row-" + i, coord, 1));
-                writer.membership(new RunSink.MembershipLine("st1", "pool", "source-" + i, 1));
+                if (i < rows - 1) {
+                    writer.membership(new RunSink.MembershipLine("st1", "pool", "source-" + i, 1));
+                }
             }
-            assertEquals(4, checkpoints.size());
-            assertTrue(tails.isEmpty());
+            assertEquals(List.of(List.of(0L, 16_500L, 0L, 16_500L),
+                    List.of(16_500L, 33_000L, 16_500L, 33_000L)), ranges);
             return run.published(rows, rows, 1, rows, 1_700_000_001_000L);
         });
 
-        assertEquals(2, tails.size());
+        assertEquals(1, countPreparations.get());
+        assertEquals(1, countClosures.get());
+        assertEquals(3, ranges.size());
+        assertEquals(List.of(33_000L, Long.MAX_VALUE, 33_000L, Long.MAX_VALUE), ranges.getLast());
         assertEquals(rows, repository.resultCount(run.runId()));
         assertEquals(rows / 1_024, JdbcServiceTest.anchorOffsets(dataSource, run.runId()).size());
         assertEquals("row-33792", repository.resultsAtOffset(run.runId(), 33_792, 1).getFirst().rowId());
         assertEquals(JdbcRunRepository.ProvenanceCaptureStatus.CAPTURED,
                 repository.provenanceCaptureStatus(run.runId()));
+        assertEquals(List.of(new RunSink.MembershipLine("st1", "pool", "source-33999", 1)),
+                repository.membershipsForPool(run.runId(), "st1", "pool", 33_999, 2).rows());
     }
 
     @Test
